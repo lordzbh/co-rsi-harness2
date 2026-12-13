@@ -1,0 +1,101 @@
+schema_version: 1
+name: openjiuwen-agent-corsi-offline-demo
+
+# 1. 被演进对象：指向共享的 8 组件 openJiuwen 初始 Harness 种子目录
+target:
+  source: ../common/seed_harness
+  include:
+    - agent.yaml
+    - prompts/system.md
+    - guardrails/policy.yaml
+    - skills/reconcile/SKILL.md
+    - tools/guidance.md
+    - scripts/verify.py
+    - memory/notes.md
+    - sub_agents/reviewer.md
+  exclude: []
+  adapter:
+    module: demo.corsi_approach.target
+    name: OpenJiuwenReconciliationTarget
+    config:
+      llm_mode: offline
+
+# 2. 演进执行器（Worker）：离线确定性替身；真实模型见 recipe.llm.yaml
+worker:
+  client:
+    module: demo.corsi_approach.worker_model
+    name: OfflinePatchWorkerModel
+    config: {}
+  provider: demo-offline
+  model_name: offline-patch-worker
+
+# 3. 底座强约束 Scope：只允许改分层组件，agent.yaml 设为只读保护
+scope:
+  editable:
+    - guardrails/policy.yaml
+    - skills/reconcile/SKILL.md
+    - tools/guidance.md
+    - scripts/verify.py
+    - memory/notes.md
+    - prompts/system.md
+  readonly:
+    - agent.yaml
+    - sub_agents/reviewer.md
+  no_access: []
+
+# 4. 可编程编排器 + 六大标准算子
+orchestrator:
+  use: default
+  config: {}
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      use: full_or_random_sampler
+    diagnose:
+      use: raw_passthrough
+    optimize:
+      use: direct_llm_patch
+      config:
+        objective: >
+          Improve cross-source budget reconciliation quality by updating
+          guardrails/policy.yaml, skills/reconcile/SKILL.md, tools/guidance.md,
+          and scripts/verify.py based on Train public_feedback.
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          agent.yaml: true
+          prompts/system.md: true
+          guardrails/policy.yaml: true
+          skills/reconcile/SKILL.md: true
+          scripts/verify.py: true
+    gate:
+      use: simple_hillclimb_gate
+
+# 5. 循环控制、预算保护与恢复配置
+loop:
+  max_attempts: 1
+  run_seed: 42
+  stage_timeout: 60
+  max_retries: 1
+  total_timeout: 300
+  budget:
+    token_limit: 50000
+    cost_limit: null
+
+# 6. 独立评测协议（Train 诊断 / Val 准入 / Test 盲审）
+evaluation:
+  benchmark:
+    module: demo.corsi_approach.benchmark
+    name: ReconciliationBenchmark
+    config: {}
+  primary_metric: score
+  repetitions: 1
+  execution_timeout: 30
+  grading_timeout: 15
+  total_timeout: 180
+  recovery:
+    max_retries: 1
+    initial_delay: 1
+    max_delay: 5

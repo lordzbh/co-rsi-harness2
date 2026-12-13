@@ -1,0 +1,8 @@
+name: reconciliation-agent
+max_turns: 4
+enabled_rails:
+  - skill_loader
+  - guardrail_audit
+enabled_skills:
+  - reconcile
+require_verify_script: false

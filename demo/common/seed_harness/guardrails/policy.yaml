@@ -1,0 +1,4 @@
+# Process-level guardrails enforced by GuardrailAuditRail (AgentRail).
+inventory_all_sources: false
+require_reopen_verify: false
+require_structured_sections: false

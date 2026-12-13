@@ -1,0 +1,106 @@
+schema_version: 1
+name: openjiuwen-agent-corsi-llm-demo
+
+# 使用真实 OpenAI-compatible 模型前，请设置环境变量：
+#   export OPENAI_API_KEY="sk-..."
+#   export OPENAI_BASE_URL="https://api.openai.com/v1"
+#   export MODEL_NAME="gpt-4o-mini"
+
+target:
+  source: ../common/seed_harness
+  include:
+    - agent.yaml
+    - prompts/system.md
+    - guardrails/policy.yaml
+    - skills/reconcile/SKILL.md
+    - tools/guidance.md
+    - scripts/verify.py
+    - memory/notes.md
+    - sub_agents/reviewer.md
+  exclude: []
+  adapter:
+    module: demo.corsi_approach.target
+    name: OpenJiuwenReconciliationTarget
+    config:
+      llm_mode: llm
+
+worker:
+  client:
+    module: corsi.substrate.metering.model_client
+    name: AgentCoreClient
+    config:
+      model: gpt-4o-mini
+      client_provider: OpenAI
+      api_base: https://api.openai.com/v1
+      api_key_env: OPENAI_API_KEY
+      timeout: 60
+      max_tokens: 2048
+  provider: openai-compatible
+  model_name: gpt-4o-mini
+
+scope:
+  editable:
+    - guardrails/policy.yaml
+    - skills/reconcile/SKILL.md
+    - tools/guidance.md
+    - scripts/verify.py
+    - memory/notes.md
+    - prompts/system.md
+  readonly:
+    - agent.yaml
+    - sub_agents/reviewer.md
+  no_access: []
+
+orchestrator:
+  use: default
+  config: {}
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      use: full_or_random_sampler
+    diagnose:
+      use: raw_passthrough
+    optimize:
+      use: direct_llm_patch
+      config:
+        objective: >
+          Improve cross-source budget reconciliation accuracy by updating
+          guardrails/policy.yaml, skills/reconcile/SKILL.md, tools/guidance.md,
+          and scripts/verify.py based on Train public_feedback.
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          agent.yaml: true
+          prompts/system.md: true
+          guardrails/policy.yaml: true
+          skills/reconcile/SKILL.md: true
+          scripts/verify.py: true
+    gate:
+      use: simple_hillclimb_gate
+
+loop:
+  max_attempts: 2
+  run_seed: 42
+  stage_timeout: 120
+  max_retries: 1
+  total_timeout: 600
+  budget:
+    token_limit: 100000
+    cost_limit: null
+
+evaluation:
+  benchmark:
+    module: demo.corsi_approach.benchmark
+    name: ReconciliationBenchmark
+    config: {}
+  primary_metric: score
+  repetitions: 1
+  execution_timeout: 60
+  grading_timeout: 15
+  total_timeout: 300
+  recovery:
+    max_retries: 1
+    initial_delay: 1
+    max_delay: 5
