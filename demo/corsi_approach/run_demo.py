@@ -48,7 +48,6 @@ def main() -> None:
     with run_ctx as managed_run:
         result = managed_run.run()
         selected_version = result["selected_version"]
-        audit_report = managed_run.audit(selected_version)
         archive = managed_run._kernel.archive
         baseline_val = EvaluationRecorder(archive).load("baseline")[-1]["report"]["metrics"]["score"]
         candidate_val_records = EvaluationRecorder(archive).load("attempt-0:candidate-val")
@@ -57,6 +56,10 @@ def main() -> None:
             if candidate_val_records
             else baseline_val
         )
+
+    # Kernel.run() closes its coordinator on completion; run held-out Test audit in a fresh session.
+    with resume_run(output_dir) as audit_run:
+        audit_report = audit_run.audit(selected_version)
 
     attempt = result["attempts"][0] if result.get("attempts") else {}
     terminal = attempt.get("terminal", {}).get("event", {})

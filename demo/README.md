@@ -22,13 +22,15 @@ demo/
 │   ├── library_store.py             # 第二层递归：持久化改进库（已采纳组件 + EXPERIENCE.md）
 │   ├── engine.py                    # 任务级递归（支持 parallel / sequential 与预算 k）
 │   └── run_demo.py                  # 一键运行入口
-└── corsi_approach/                  # 思路二：Co-RSI 受管平台接入实现
-    ├── target.py                    # 继承 corsi SnapshotTarget 桥接 openJiuwen 智能体
-    ├── benchmark.py                 # 实现 Co-RSI Benchmark 契约与防泄漏 public_feedback
-    ├── worker_model.py              # 离线确定性优化 Worker 替身
-    ├── recipe.yaml                  # 离线开箱可跑的完整 Co-RSI Recipe
-    ├── recipe.llm.yaml              # 对接真实 OpenAI-compatible 模型的 Recipe 模板
-    └── run_demo.py                  # 调用真实 corsi Kernel 与 Test 盲审的一键运行入口
+├── corsi_approach/                  # 思路二：Co-RSI 受管平台接入实现
+│   ├── target.py                    # 继承 corsi SnapshotTarget 桥接 openJiuwen 智能体
+│   ├── benchmark.py                 # 实现 Co-RSI Benchmark 契约与防泄漏 public_feedback
+│   ├── worker_model.py              # 离线确定性优化 Worker 替身
+│   ├── recipe.yaml                  # 离线开箱可跑的完整 Co-RSI Recipe
+│   ├── recipe.llm.yaml              # 对接真实 OpenAI-compatible 模型的 Recipe 模板
+│   └── run_demo.py                  # 调用真实 corsi Kernel 与 Test 盲审的一键运行入口
+├── compare_experiment.py            # 统一横向对比实验（Base vs Harness² Online/Zero-Probe vs Co-RSI）
+└── test_comparison.py               # 自动化 pytest 验证套件（分数、泛化、经验库复用、Scope、幂等续跑）
 ```
 
 ---
@@ -57,6 +59,15 @@ uv run --no-sync corsi report --output local_runs/demo_corsi_cli
 观察重点：
 - `SnapshotStore` 自动管理候选版本快照，`Scope` 严格保护 `agent.yaml` 只读不可改。
 - `Train`（2 题）仅提供脱敏的 `public_feedback` 供优化，`Val`（2 题）由 `SimpleHillclimbGate` 裁决晋升，独立 `Test`（1 题）全程隔离，仅在晋升结束后执行最终盲审。
+
+### 3. 一键运行统一横向对比实验 & 自动化 pytest 验证
+```bash
+# 运行 4 组同条件对照（Base / Harness² Online / Harness² Zero-Probe / Co-RSI），输出对照表及 JSON/MD 报告
+uv run --no-sync python -m demo.compare_experiment --mode offline --k 1 --output local_runs/demo_compare
+
+# 运行全套自动化验证断言（含无真值提分、经验库复用、Scope 拦截篡改、断点续跑幂等、推理开销对照）
+uv run --no-sync pytest -v demo/test_comparison.py
+```
 
 ---
 
