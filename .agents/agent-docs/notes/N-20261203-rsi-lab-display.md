@@ -6,10 +6,10 @@ author: guoyork
 author_email: yongkang_guo@pku.edu.cn
 modules: [rsi-lab]
 files:
-- apps/rsi_lab/frontend/app.js
-- apps/rsi_lab/tools/rsi_lab_core.py
-- src/corsi/views/records.py
-- tests/plugins/rsi_lab/rsi_lab_frontend.cjs
+- corsi/lab/static/app.js
+- corsi/lab/tools/rsi_lab_core.py
+- corsi/report/records.py
+- tests/frontend/unit/rsi_lab_frontend.cjs
 - tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py
 ---
 

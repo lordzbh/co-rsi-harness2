@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.adapters.benchmarks.binding import resolve_reference, resolve_type
+from corsi.adapters.benchmark.binding import resolve_reference, resolve_type
+from corsi.application.recipe.loader import infer_strategy
 from tests.support.benchmarks.reference_answer import ReferenceAnswerBenchmark
-from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_configurations import configuration
 
 
@@ -24,20 +24,17 @@ def test_pair_and_registered_default(name):
         "aime": dict(train=30, val=10, test=20),
         "searchqa": dict(train=32, val=16, test=32),
     }.get(name, dict(train=2, val=2, test=2))
-    assert evolution["benchmark"]["config"]["counts"] == expected
-    assert evolution["training"] == dict(num_epochs=1, batch_size=20)
-    assert evolution["evolution"]["strategy"] == "component_rca"
-    assert evolution["agent"]["target"]["trusted_model_gateway"] is True
-    for key in ("benchmark", "evaluation", "system_prompt"):
-        assert baseline[key] == evolution[key]
-    assert {k: v for k, v in baseline["agent"].items() if k != "worker"} == {
-        k: v for k, v in evolution["agent"].items() if k != "worker"
-    }
+    assert evolution["evaluation"]["benchmark"]["config"]["counts"] == expected
+    assert evolution["orchestrator"]["operators"]["rollout"]["config"] == dict(num_epochs=1, batch_size=20)
+    assert infer_strategy(evolution["orchestrator"]) == "component_rca"
+    assert evolution["target"]["runtime"]["trusted_model_gateway"] is True
+    assert baseline["evaluation"] == evolution["evaluation"]
+    assert baseline["target"] == evolution["target"]
 
 
 @pytest.mark.parametrize(
     ("variant", "source", "module", "name"),
-    [("text-em-f1", "local", "adapters.benchmarks.searchqa.benchmark", "SearchQAText")],
+    [("text-em-f1", "local", "corsi.adapters.benchmark.searchqa.benchmark", "SearchQAText")],
 )
 def test_named_benchmark_resolves_protocol_and_metering(variant, source, module, name):
     named = dict(
@@ -90,7 +87,7 @@ class PlannedText(ReferenceAnswerBenchmark):
 
 
 def test_experiment_materializes_the_selected_provider_without_rebinding(tmp_path, monkeypatch):
-    from corsi.run.experiment import prepare_validated_experiment, validate_experiment
+    from corsi.application.experiment import prepare_validated_experiment, validate_experiment
 
     for key, value in {
         "OPENAI_API_KEY": "offline-fixture",
@@ -98,9 +95,14 @@ def test_experiment_materializes_the_selected_provider_without_rebinding(tmp_pat
         "MODEL_NAME": "offline",
     }.items():
         monkeypatch.setenv(key, value)
-    source = PROJECT / "examples/hello_world/pi.yaml"
-    config = yaml.safe_load(source.read_text())
-    config["benchmark"] = dict(
+    config = {
+        "name": "pi-hello-world",
+        "target": {"kind": "agent", "backend": "pi", "system_prompt": "Follow instructions."},
+        "orchestrator": {"use": "evaluation", "operators": {}},
+        "loop": {"max_attempts": 0, "run_seed": 42},
+        "evaluation": {},
+    }
+    config["evaluation"]["benchmark"] = dict(
         module=__name__,
         name="PlannedText",
         metering="none",
@@ -132,15 +134,15 @@ def test_experiment_materializes_the_selected_provider_without_rebinding(tmp_pat
         metering="none",
         config=dict(train="fixture/train.jsonl", val="fixture/val.jsonl"),
     )
-    assert "environment" not in plan["resolved"]["config"]["agent"]
+    assert "environment" not in plan["resolved"]["config"]["target"]
     assert prepared["target"]["adapter"] == plan["recipe"]["target"]["adapter"]
-    for split in ("train", "val"):
+    for split in ("train", "val"):  # test-lint: allow-loop (verify splits from single prepare_validated_experiment call)
         assert (staging / "fixture" / f"{split}.jsonl").read_bytes() == (tmp_path / f"{split}.jsonl").read_bytes()
 
 
 def test_same_scoring_protocol_does_not_allow_another_datasets_manifest(tmp_path):
-    from adapters.benchmarks.nq import data
-    from adapters.benchmarks.triviaqa.benchmark import TriviaQA
+    from corsi.adapters.benchmark.nq import data
+    from corsi.adapters.benchmark.triviaqa.benchmark import TriviaQA
 
     source = tmp_path / "test.jsonl"
     row = dict(qid="first", question="An MRQA question?", context="Some context", answers=["42"])

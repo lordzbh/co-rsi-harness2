@@ -6,7 +6,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from corsi.kernel.registry import OperatorRegistry, RegistryError, builtin_registry
+from corsi.orchestration.registry import OperatorRegistry, RegistryError, builtin_registry
 
 pytestmark = pytest.mark.unit
 
@@ -28,21 +28,31 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("filter", "jev_hook_live_guard"),
             ("diagnose", "ace_playbook_reflector"),
             ("diagnose", "ace_reflection"),
+            ("diagnose", "adas_meta_agent"),
             ("diagnose", "ahe_debugger"),
+            ("diagnose", "arbor_planner"),
             ("diagnose", "artifact_diagnoser"),
             ("diagnose", "artifact_agent_diagnoser"),
             ("diagnose", "artifact_joint_agent_diagnoser"),
+            ("diagnose", "autosaddler_diagnoser"),
+            ("diagnose", "darwinx_analyzer"),
             ("diagnose", "dgm_reflection"),
+            ("diagnose", "evo_harness_reflection"),
             ("diagnose", "gepa_reflection"),
-                ("diagnose", "hyperagents_meta_reflect"),
-                ("diagnose", "meta_harness_diagnose"),
-                ("diagnose", "opro_history"),
+            ("diagnose", "harness2_proposer"),
+            ("diagnose", "hybrid_coplay_diagnose"),
+            ("diagnose", "hyperagents_meta_reflect"),
+            ("diagnose", "meta_harness_diagnose"),
+            ("diagnose", "modular_rsi_diagnoser"),
+            ("diagnose", "opro_history"),
             ("diagnose", "raw_passthrough"),
             ("diagnose", "skillopt_reflection"),
             ("diagnose", "structured_rca_diagnoser"),
             ("experience", "facts_only"),
             ("experience", "model_summary"),
             ("gate", "ahe_attribution_gate"),
+            ("gate", "hybrid_coplay_gate"),
+            ("gate", "noise_tolerant_gate"),
             ("gate", "population_admission_gate"),
             ("gate", "retention_cost_gate"),
             ("gate", "model_rsi_retention_cost_gate"),
@@ -51,6 +61,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("gate", "task_function_gate"),
             ("filter", "ace_playbook_guard"),
             ("filter", "ahe_manifest_filter"),
+            ("filter", "harness_policy_guard"),
             ("filter", "resource_guard"),
             ("filter", "gepa_minibatch_guard"),
             ("filter", "novelty_and_minibatch_guard"),
@@ -58,18 +69,25 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("filter", "task_function_filter"),
             ("optimize", "ace_playbook"),
             ("optimize", "ace_playbook_updater"),
+            ("optimize", "adas_code_applier"),
             ("optimize", "agentic_mutator"),
             ("optimize", "ahe_agentic_mutator"),
             ("optimize", "ahe_liteagent_mutator"),
+            ("optimize", "arbor_executor"),
             ("optimize", "artifact_patch"),
             ("optimize", "artifact_agent"),
             ("optimize", "artifact_single_patch"),
             ("optimize", "artifact_single_agent"),
+            ("optimize", "autosaddler_editor"),
             ("gate", "group_lexicographic"),
             ("optimize", "direct_llm_patch"),
+            ("optimize", "evo_harness_curator"),
+            ("optimize", "evoprompt_evolver"),
             ("optimize", "gepa_instruction"),
+            ("optimize", "harness2_editor"),
             ("optimize", "meta_harness_agentic_proposer"),
             ("optimize", "meta_prompt_repair"),
+            ("optimize", "modular_rsi_editor"),
             ("optimize", "native_agent"),
             ("optimize", "opro_text"),
             ("optimize", "rrsi_patch"),
@@ -83,6 +101,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("select", "agent_tree_selector"),
             ("select", "ahe_current_selector"),
             ("select", "batch_function_selector"),
+            ("select", "darwinx_complementary_selector"),
             ("select", "dgm_archive_selector"),
             ("select", "gepa_pareto_selector"),
             ("select", "greedy_best"),
@@ -91,10 +110,10 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("select", "pareto_selector"),
         ]
     )
-    assert selected.module == "library.common.operators.select.greedy_best"
+    assert selected.module == "corsi.orchestration.operator.select.greedy_best"
     assert selected.implementation == "GreedyBest"
     assert selected in registry.list("select")
-    assert len(registry.list("select")) == 10
+    assert len(registry.list("select")) == 11
     with pytest.raises(FrozenInstanceError):
         selected.name = "changed"
 
@@ -105,14 +124,19 @@ def test_custom_registration_conflicts_and_instance_ownership():
     first.register("gate", "custom", module="my_plugin", implementation="Gate")
     assert first.resolve("select", "custom").implementation == "Outer.Select"
     assert len(first.list()) == len(second.list()) + 2
-    for implementation in ("Outer.Select", "Other"):
-        with pytest.raises(RegistryError, match="already registered: select/custom"):
-            first.register("select", "custom", module="my_plugin", implementation=implementation)
     assert first.resolve("select", "custom").implementation == "Outer.Select"
     with pytest.raises(RegistryError, match="Unknown operator: select/custom"):
         second.resolve("select", "custom")
     with pytest.raises(RegistryError, match="Unknown operator: rollout/custom"):
         first.resolve("rollout", "custom")
+
+
+@pytest.mark.parametrize("implementation", ["Outer.Select", "Other"])
+def test_custom_registration_rejects_duplicate_name(implementation):
+    first = builtin_registry()
+    first.register("select", "custom", module="my_plugin", implementation="Outer.Select")
+    with pytest.raises(RegistryError, match="already registered: select/custom"):
+        first.register("select", "custom", module="my_plugin", implementation=implementation)
 
 
 def test_invalid_registration_scope_is_rejected():
@@ -143,12 +167,27 @@ def test_invalid_names_are_rejected(name):
     assert registry.list() == ()
 
 
-@pytest.mark.parametrize("field", ["module", "implementation"])
-def test_invalid_implementation_reference_is_not_registered(field):
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("module", ""),
+        ("module", ".plugin"),
+        ("module", "plugin."),
+        ("module", "a..b"),
+        ("module", "a-b"),
+        ("module", None),
+        ("module", []),
+        ("implementation", ""),
+        ("implementation", ".plugin"),
+        ("implementation", "a-b"),
+        ("implementation", None),
+        ("implementation", []),
+    ],
+)
+def test_invalid_implementation_reference_is_not_registered(field, value):
     registry = OperatorRegistry()
-    for value in ("", ".plugin", "plugin.", "a..b", "a-b", None, []):
-        reference = dict(module="plugin", implementation="Select")
-        reference[field] = value
-        with pytest.raises(RegistryError, match=field):
-            registry.register("select", "custom", **reference)
+    reference = dict(module="plugin", implementation="Select")
+    reference[field] = value
+    with pytest.raises(RegistryError, match=field):
+        registry.register("select", "custom", **reference)
     assert registry.list() == ()

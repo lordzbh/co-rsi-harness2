@@ -4,7 +4,7 @@
 import pytest
 
 from corsi.contracts.validation import OperatorConfigurationError
-from library.common.operators.gate.task_function import TaskFunctionGate
+from corsi.orchestration.operator.gate.task_function import TaskFunctionGate
 from tests.unit_tests.examples.paper_refinement.revision_cases import summary
 
 pytestmark = pytest.mark.unit
@@ -47,9 +47,12 @@ def test_gate_rejects_bad_inputs_and_config(tmp_path):
         gate.decide_paired(summary(l1_composite=6.0), summary(), {"outcome": "win"}, None)
     with pytest.raises(OperatorConfigurationError):
         gate.decide_paired(summary(l1_composite=6.0), summary(), "candidate_win", None)
-    for cfg in (dict(l1_min_delta=-1), dict(accept_tie="no")):
-        with pytest.raises(OperatorConfigurationError):
-            TaskFunctionGate.normalize_config(dict(function=GATE, parameters=cfg), base_dir=tmp_path)
     assert TaskFunctionGate.normalize_config(dict(function=GATE), base_dir=tmp_path)["parameters"] == dict(
         l1_min_delta=0.0, accept_tie=False
     )
+
+
+@pytest.mark.parametrize("cfg", [dict(l1_min_delta=-1), dict(accept_tie="no")])
+def test_gate_rejects_bad_config(tmp_path, cfg):
+    with pytest.raises(OperatorConfigurationError):
+        TaskFunctionGate.normalize_config(dict(function=GATE, parameters=cfg), base_dir=tmp_path)

@@ -10,8 +10,8 @@ import pytest
 
 from corsi.contracts.benchmark import Task, execution_spec, validate_execution_input
 from corsi.kernel.assembly import RunConflict, _validate_prepared
-from corsi.kernel.execution.supervisor import decode, encode
-from corsi.substrate.evaluation.evaluator import Evaluator, _execution_result
+from corsi.kernel.dispatch.worker import decode, encode
+from corsi.kernel.evaluation.evaluator import Evaluator, _execution_result
 from corsi.substrate.preparation import ScoringContext
 from tests.support.benchmark import evaluation_prepared
 from tests.support.evaluation import Benchmark, Target
@@ -50,16 +50,19 @@ def test_execution_spec_and_task_wire_preserve_text_defaults():
     )
 
 
-def test_execution_spec_rejects_invalid_descriptors():
-    for conditions in (
+@pytest.mark.parametrize(
+    "conditions",
+    [
         {"workspace": None},
         {"workspace": {"kind": "git", "mount": "/tmp"}},
         {"result": PATCH},
         {"result": {"kind": []}},
         {"result": {"kind": "unknown"}},
-    ):
-        with pytest.raises(ValueError):
-            execution_spec(conditions)
+    ],
+)
+def test_execution_spec_rejects_invalid_descriptors(conditions):
+    with pytest.raises(ValueError):
+        execution_spec(conditions)
 
 
 def test_preparation_validates_task_receipt_and_selected_target(tmp_path):
@@ -107,20 +110,26 @@ def test_preparation_validates_task_receipt_and_selected_target(tmp_path):
         _validate_prepared(prepared, tmp_path, config)
 
 
-def test_declared_text_requires_an_answer_and_does_not_collect_a_patch():
+@pytest.mark.parametrize("conditions", [{"result": TEXT}, {"workspace": GIT}])
+def test_declared_text_requires_an_answer_and_does_not_collect_a_patch(conditions):
     task = Task("id", "content", "test", {"prompt": "Inspect"})
     receipt = dict(output={}, status="completed", elapsed=0.1, answer="found")
     target = Target()
-    for conditions in ({"result": TEXT}, {"workspace": GIT}):
-        spec = execution_spec(conditions)
-        result = _execution_result(receipt, task, "snapshot", target, spec=spec)
-        assert result["answer"] == "found"
-        assert "result_artifacts" not in result
-        without_answer = dict(receipt)
-        del without_answer["answer"]
-        with pytest.raises(ValueError, match="requires a text result"):
-            _execution_result(without_answer, task, "snapshot", target, spec=spec)
-        assert _execution_result(without_answer, task, "snapshot", target)["payload"] == {}
+    spec = execution_spec(conditions)
+    result = _execution_result(receipt, task, "snapshot", target, spec=spec)
+    assert result["answer"] == "found"
+    assert "result_artifacts" not in result
+    without_answer = dict(receipt)
+    del without_answer["answer"]
+    with pytest.raises(ValueError, match="requires a text result"):
+        _execution_result(without_answer, task, "snapshot", target, spec=spec)
+    assert _execution_result(without_answer, task, "snapshot", target)["payload"] == {}
+
+
+def test_declared_patch_requires_named_git_patch():
+    task = Task("id", "content", "test", {"prompt": "Inspect"})
+    receipt = dict(output={}, status="completed", elapsed=0.1, answer="found")
+    target = Target()
     with pytest.raises(ValueError, match="requires a named Git patch"):
         _execution_result(
             receipt,
@@ -228,21 +237,22 @@ def test_named_patch_crosses_grading_boundary_and_reuses_durable_execution(tmp_p
         context.read_execution_artifact(result, "git_patch")
 
 
-def test_git_broker_finds_a_verified_receipt_in_its_legacy_store(tmp_path, monkeypatch):
-    from corsi.substrate.sandbox.git_workspace import workspace_mounts
+def test_git_broker_uses_only_its_configured_store_and_verifies_receipts(tmp_path, monkeypatch):
+    from corsi.substrate.sandbox.git_workspace import WORKSPACE_STORE, workspace_mounts
 
     primary = tmp_path / "current"
     primary.mkdir()
-    legacy = tmp_path / "archive"
-    legacy.mkdir()
     patch_input = b"workspace archive"
     key = sha256(patch_input).hexdigest()
     artifact = dict(key=key, sha256=key)
-    (legacy / f"{key}.json").write_text(json.dumps(artifact))
-    archive = legacy / f"{key}.tar.gz"
+    monkeypatch.delenv(WORKSPACE_STORE, raising=False)
+    with pytest.raises(ValueError, match="no trusted Repository workspace source artifact directory"):
+        workspace_mounts({"artifact": artifact})
+
+    monkeypatch.setenv(WORKSPACE_STORE, str(primary))
+    (primary / f"{key}.json").write_text(json.dumps(artifact))
+    archive = primary / f"{key}.tar.gz"
     archive.write_bytes(patch_input)
-    monkeypatch.setenv("CORSI_GIT_WORKSPACE_ARTIFACTS", str(primary))
-    monkeypatch.setenv("CORSI_SWEBENCH_WORKSPACE_ARTIFACTS", str(legacy))
     assert workspace_mounts({"artifact": artifact})[0]["Source"] == str(archive)
 
     (primary / f"{key}.json").write_text(json.dumps(dict(artifact, sha256="0" * 64)))

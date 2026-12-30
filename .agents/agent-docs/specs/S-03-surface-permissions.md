@@ -7,10 +7,10 @@ id: S-03-surface-permissions
 modules:
 - scope
 files:
-- src/corsi/substrate/storage/scope_guard.py
-- src/corsi/substrate/storage/policy_guard.py
-- src/corsi/adapters/workers/agentic/workspace.py
-- src/corsi/contracts/models.py
+- corsi/substrate/storage/scope_guard.py
+- corsi/substrate/storage/policy_guard.py
+- corsi/adapters/worker/agentic/workspace.py
+- corsi/contracts/models.py
 ---
 
 # Scope 路径权限规约
@@ -58,7 +58,7 @@ Editable 定义可修改的路径范围；当前六步契约中，只有 Optimiz
 
 `PolicyGuard(policy, scope_guard=...)` 提供 `evaluate(invocation, hooks=..., auto_approve=...)`；`inspect_command(command, max_depth=5, scope_guard=...)` 返回 `CommandInspection`；`preserves_managed_requirements(parent, child)` 校验子代理约束；`ExecEnvPolicy.sanitize_env(...)` 剥离宿主机密钥（`*_KEY`/`*_TOKEN`/`*_SECRET`/`AWS_*`/`OPENAI_*` 等）与注入变量（`LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`/`BASH_ENV`/`PYTHONSTARTUP` 等）并可注入 `cpu_quota_env` 与本地钩子禁用标记。
 
-定义入口：[scope_guard.py](../../../src/corsi/substrate/storage/scope_guard.py)、[policy_guard.py](../../../src/corsi/substrate/storage/policy_guard.py)、[workspace.py](../../../src/corsi/adapters/workers/agentic/workspace.py)、[models.py](../../../src/corsi/contracts/models.py)。
+定义入口：[scope_guard.py](../../../corsi/substrate/storage/scope_guard.py)、[policy_guard.py](../../../corsi/substrate/storage/policy_guard.py)、[workspace.py](../../../corsi/adapters/worker/agentic/workspace.py)、[models.py](../../../corsi/contracts/models.py)。
 
 ### 3.1 路径匹配
 
@@ -132,5 +132,7 @@ Scope 输出文件可见性与修改权限，快照模块与 `workspace.py` 据�
 | 子代理 `PolicySpec` 降级隔离级别（如 `runsc -> runc`）或扩大可写范围 | `preserves_managed_requirements` 抛出 `PolicyDegradationError` |
 | `ExecEnvPolicy.sanitize_env(..., disable_local_hooks=True)` | 剥离密钥与 `LD_PRELOAD`/`PYTHONSTARTUP` 等注入变量，并注入外层本地钩子禁用标记 |
 | 多项违规出现在同一 Diff 或 `NoAccess` 路径违规 | 报告列出全部违规路径及规则但不含 `NoAccess` 内容，整个候选被拒绝，父本不变 |
+
+> **2026-12-24 补充（D3 宿主认证门禁）**：`PolicyGuard.enforce_host_harness_trust` 对未知 `isolation_level` 一律拒绝（防止降级绕过）；`PolicyGuard._path_denied_by_policy` 对绝对路径先做 `posixpath.normpath` 归一化再匹配策略。外部成熟 Harness 在评测期与编辑期不裁剪原生工具权限，安全由物理隔离边界（挂载、网络、预算）与出门后 `ScopeGuard` 真实 Diff 校验保障。
 
 验证入口：[test_scope_guard.py](../../../tests/unit_tests/substrate/test_scope_guard.py)、[test_policy_guard.py](../../../tests/unit_tests/substrate/storage/test_policy_guard.py)、[test_snapshot_store.py](../../../tests/unit_tests/substrate/test_snapshot_store.py)。

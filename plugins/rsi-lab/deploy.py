@@ -16,8 +16,8 @@ from pathlib import Path
 
 PACKAGE_ID = "rsi-lab"
 SOURCE = Path(__file__).resolve().parent
-SHARED_APP = SOURCE.parents[1] / "apps/rsi_lab"
-SHARED_RECORDS = SOURCE.parents[1] / "src/corsi/views/records.py"
+SHARED_APP = SOURCE.parents[1] / "corsi/lab"
+SHARED_RECORDS = SOURCE.parents[1] / "corsi/report/records.py"
 BUNDLED_RECORDS = "tools/_corsi_view_records.py"
 IGNORED = shutil.ignore_patterns(
     "__pycache__",
@@ -45,13 +45,23 @@ REQUIRED_FILES = (
     "tools/rsi_lab_cli.cjs",
     "tools/rsi_lab_snapshot_export.py",
     "tools/rsi_lab_core.py",
+    "tools/rsi_lab_models.py",
     "tools/rsi_lab_game.py",
     "tools/rsi_lab_records.py",
     "tools/rsi_lab_cannbench.py",
     "tools/rsi_lab_cannbench_runtime.py",
+    "tools/rsi_lab_local_model.py",
     "frontend/dist/index.html",
+    "frontend/dist/fonts.css",
+    "frontend/dist/tokens.css",
     "frontend/dist/theme.js",
     "frontend/dist/app.js",
+    "frontend/dist/assistant-store.js",
+    "frontend/dist/agent.js",
+    "frontend/dist/agent-view.js",
+    "frontend/dist/agent-view.css",
+    "frontend/dist/model-settings.js",
+    "frontend/dist/model-settings.css",
     "frontend/dist/styles.css",
     "frontend/dist/host-bridge.js",
     "frontend/dist/games/player.js",
@@ -118,7 +128,7 @@ def install(
             shutil.copytree(source, package, ignore=IGNORED)
             shutil.copytree(SHARED_APP / "tools", package / "tools", dirs_exist_ok=True, ignore=IGNORED)
             shutil.copytree(SHARED_APP / "config", package / "config", dirs_exist_ok=True, ignore=IGNORED)
-            shutil.copytree(SHARED_APP / "frontend", package / "frontend/dist", dirs_exist_ok=True, ignore=IGNORED)
+            shutil.copytree(SHARED_APP / "static", package / "frontend/dist", dirs_exist_ok=True, ignore=IGNORED)
             (package / BUNDLED_RECORDS).write_bytes(SHARED_RECORDS.read_bytes())
             return install(destination, source=package, upgrade=upgrade, backup_dir=backup_dir)
     validate_source(source)

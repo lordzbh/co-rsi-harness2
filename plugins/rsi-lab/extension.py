@@ -104,7 +104,7 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
             if not text:
                 continue
             path = Path(text).expanduser()
-            if path.is_absolute() and (path / "src" / "corsi").is_dir():
+            if path.is_absolute() and (path / "corsi").is_dir():
                 return str(path)
         return self._default_root
 
@@ -119,6 +119,22 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
                 "version": self.metadata.version,
                 "default_root": self._resolve_default_root(),
                 "steps": list(api.load_core().PIPELINE_STEPS),
+                "capabilities": {
+                    "assistant": True,
+                    "dataset_agent": True,
+                    "planners": {
+                        "default": "jiuwenswarm",
+                        "runtimes": [
+                            {
+                                "id": "jiuwenswarm",
+                                "label": "JiuwenSwarm",
+                                "available": True,
+                                "version": self.metadata.version,
+                                "reason": "",
+                            }
+                        ],
+                    },
+                },
             }
         except Exception as error:  # noqa: BLE001 - host RPC must never raise
             payload = self._failure(error)

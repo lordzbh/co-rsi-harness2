@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from corsi.substrate.evaluation.bundles import (
+from corsi.kernel.evaluation.bundles import (
     ArtifactEntry,
     ArtifactManifest,
     VerifierBundle,
@@ -19,14 +19,14 @@ from corsi.substrate.evaluation.bundles import (
     extract_tar_bytes_map,
     split_task_bundles,
 )
-from corsi.substrate.evaluation.outcomes import (
+from corsi.kernel.evaluation.outcomes import (
     EvaluationOutcome,
     NoVerdictCategory,
     VerdictState,
     aggregate_outcomes,
     parse_verifier_reward,
 )
-from corsi.substrate.evaluation.regrade import RegradeError, regrade_from_manifest
+from corsi.kernel.evaluation.regrade import RegradeError, regrade_from_manifest
 from corsi.substrate.sandbox.backends.protocol import BackendCapabilities, ExecResult, SandboxSpec
 
 pytestmark = pytest.mark.unit
@@ -112,7 +112,7 @@ def test_tar_roundtrip_sanitization_and_regrade_input_validation(tmp_path: Path)
 
     class _NoopBackend:
         async def preflight(self, required_level: str) -> None: ...
-        def resource_capabilities(self) -> BackendCapabilities:
+        def capabilities(self) -> BackendCapabilities:
             return BackendCapabilities("noop", "runc", True, True, False)
         async def create(self, spec: SandboxSpec) -> str:
             return "h"

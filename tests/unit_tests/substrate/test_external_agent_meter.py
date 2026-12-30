@@ -11,10 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import ScopeView
-from corsi.kernel.execution.supervisor import ProcessExecutor, publish
-from corsi.kernel.execution.worker_model import collect_usage
+from corsi.contracts.models import OperatorContext, ScopeView
+from corsi.kernel.dispatch.worker import ProcessExecutor, publish
+from corsi.kernel.dispatch.worker_model import collect_usage
 from corsi.substrate.metering.external_agent_meter import BoundExternalAgent
 from corsi.substrate.metering.llm_meter import CallContext, UsageMeter, UsageRecorder
 from corsi.substrate.process.supervision import ProcessRun, process_alive
@@ -103,12 +102,12 @@ def test_supervised_hard_timeout_keeps_unknown_worker_receipt(tmp_path):
     executor = ProcessExecutor(tmp_path / "executions")
     result = executor.execute(
         "interrupted-worker",
-        dict(module="library.common.operators.diagnose.native_agent", name="NativeDiagnose"),
+        dict(module="corsi.orchestration.operator.diagnose.native_agent", name="NativeDiagnose"),
         "diagnose",
         [
             ScopeView("parent", {}),
             dict(snapshot_id="parent", split="train", metrics={}, items=[]),
-            DiagnoseContext(call_id="attempt", config={}),
+            OperatorContext(call_id="attempt", config={}),
         ],
         timeout=2,
         model=config,
@@ -153,12 +152,12 @@ def test_outer_timeout_reaps_detached_native_agent_group(tmp_path):
     executor = ProcessExecutor(tmp_path / "executions")
     result = executor.execute(
         "outer-timeout",
-        dict(module="library.common.operators.diagnose.native_agent", name="NativeDiagnose"),
+        dict(module="corsi.orchestration.operator.diagnose.native_agent", name="NativeDiagnose"),
         "diagnose",
         [
             ScopeView("parent", {}),
             dict(snapshot_id="parent", split="train", metrics={}, items=[]),
-            DiagnoseContext(call_id="attempt", config={}),
+            OperatorContext(call_id="attempt", config={}),
         ],
         timeout=3,
         model=config,

@@ -7,6 +7,8 @@ code/
 
 # IDE 与编辑器配置
 .cursor/
+/.claude/launch.json
+/.claude/settings.local.json
 .vscode/
 .obsidian/
 
@@ -48,6 +50,8 @@ CO-RSI/v1_mvp/examples/cannbench_operator/grading.ssh.yaml
 CO-RSI/v1_mvp/examples/paper_refinement/.paper_cache/
 
 # Local runs, datasets, and private case settings in the release checkout.
+# 禁止再将顶层 experiments/ 纳入版本管理（历史研究配方已迁至 examples/，专项验收置于 tests/acceptance/）
+/experiments/
 /local_runs/
 /.cache/
 /resources/
@@ -56,7 +60,7 @@ CO-RSI/v1_mvp/examples/paper_refinement/.paper_cache/
 /examples/paper_refinement/.paper_cache/
 !/CLAUDE.md
 
-/containers/cannbench/credentials.env
+/examples/cannbench/docker/credentials.env
 
 # Local experiment evidence and exported artifacts.
 /logs/
@@ -64,3 +68,8 @@ CO-RSI/v1_mvp/examples/paper_refinement/.paper_cache/
 
 # Local testing handoffs
 /.agents/agent-docs/designs/testing/
+
+# Local frontend tooling artifacts (no CI, local-only)
+node_modules/
+playwright-report/
+test-results/

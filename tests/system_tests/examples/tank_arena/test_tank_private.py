@@ -4,6 +4,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.live_env
+
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux Landlock boundary")
 def test_landlock_private_worker_cannot_read_opponent_tree(tmp_path):
@@ -17,7 +19,7 @@ def test_landlock_private_worker_cannot_read_opponent_tree(tmp_path):
     program = """
 import json
 from pathlib import Path
-from corsi.adapters.workers.isolated.landlock import restrict
+from corsi.adapters.worker.isolated.landlock import restrict
 import sys
 own, opponent = map(Path, sys.argv[1:])
 restrict(['/usr', '/lib', '/lib64', own], [own])

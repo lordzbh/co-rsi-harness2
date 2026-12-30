@@ -30,29 +30,57 @@ def test_unmetered_output_is_not_a_bill_and_cannot_bypass_prior_budget():
         meter.check_budget()
 
 
-def test_target_none_usage_retained_without_budget_stop():
-    for source in ("gateway", "external", "none"):
-        evaluator, target, _, _ = setup()
-        target.metering = source
+def test_deterministic_grading_keeps_raw_metering_facts_without_missing_usage_warning(caplog):
+    facts = []
+    meter = UsageMeter("run", facts.append)
+    grade = CallContext("run", "grading_usage", "grade")
+    target = CallContext("run", "target_usage", "execute")
+    for call, context, deterministic in (
+        ("deterministic-grade", grade, True),
+        ("unmetered-grade", grade, False),
+        ("unmetered-target", target, True),
+    ):
+        meter.record(
+            call,
+            context,
+            None,
+            provider="fixture",
+            model="fixture",
+            metering="none",
+            deterministic_grading=deterministic,
+        )
 
-        def execute(*args, **kwargs):
-            return dict(output="answer", elapsed=0, status="completed", token_usage=None)
-
-        target.execute = execute
-        meter = UsageMeter("run", lambda fact: None)
-        evaluator.usage_meter = meter
-        report = run(evaluator)
-        assert report["complete"]
-        summary = meter.summary(purpose="target_usage")
-        assert summary["known_tokens"] == 0 and summary["incomplete_usage"] == 10
-        assert summary["unmetered"] == (10 if source == "none" else 0)
+    warnings = [message for message in caplog.messages if message.startswith("unmetered:")]
+    assert len(warnings) == 2
+    assert "unmetered-grade" in warnings[0] and "unmetered-target" in warnings[1]
+    assert [fact["call_id"] for fact in facts] == ["deterministic-grade", "unmetered-grade", "unmetered-target"]
+    assert all(fact["metering"] == "none" and fact["call_count"] is None for fact in facts)
+    assert meter.summary()["unmetered"] == 3
 
 
-def test_recipe_rejects_invalid_metering(recipe_config, tmp_path):
-    for value in (None, "auto", True):
-        recipe_config["worker"]["client"]["metering"] = value
-        with pytest.raises(RecipeError, match="worker.client.metering"):
-            resolve(recipe_config, tmp_path)
+@pytest.mark.parametrize("source", ["gateway", "external", "none"])
+def test_target_none_usage_retained_without_budget_stop(source):
+    evaluator, target, _, _ = setup()
+    target.metering = source
+
+    def execute(*args, **kwargs):
+        return dict(output="answer", elapsed=0, status="completed", token_usage=None)
+
+    target.execute = execute
+    meter = UsageMeter("run", lambda fact: None)
+    evaluator.usage_meter = meter
+    report = run(evaluator)
+    assert report["complete"]
+    summary = meter.summary(purpose="target_usage")
+    assert summary["known_tokens"] == 0 and summary["incomplete_usage"] == 10
+    assert summary["unmetered"] == (10 if source == "none" else 0)
+
+
+@pytest.mark.parametrize("value", [None, "auto", True])
+def test_recipe_rejects_invalid_metering(recipe_config, tmp_path, value):
+    recipe_config["worker"]["client"]["metering"] = value
+    with pytest.raises(RecipeError, match="worker.client.metering"):
+        resolve(recipe_config, tmp_path)
 
 
 @pytest.mark.usefixtures("local_component_checks")
@@ -86,11 +114,12 @@ def test_unpriced_cost_limit_is_durably_disabled(recipe_config, tmp_path):
         assert prepared.run() == result
 
 
-def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("required", [True, False])
+def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch, required):
     from types import SimpleNamespace
 
-    from corsi.adapters.targets.harness import agent
-    from corsi.adapters.targets.harness.legacy import SnapshotHarness
+    from corsi.adapters.target import agent
+    from corsi.adapters.target.local import LocalTarget
     from corsi.contracts.benchmark import AdapterError, Task
     from corsi.substrate.metering.external_usage import UsageStats
     from corsi.substrate.storage.snapshot_store import (
@@ -102,7 +131,7 @@ def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch
 
     store = SnapshotStore(tmp_path, FileRules(lambda _: True, "test"))
     snapshot = store.save(build_snapshot({"prompts/system.md": FileState(b"system")}))
-    harness = SnapshotHarness(tmp_path, "run", dict(backend="liteagent", failure_policy="stop", max_tokens=16))
+    harness = LocalTarget(tmp_path, "run", dict(backend="liteagent", failure_policy="stop", max_tokens=16))
     adapter = SimpleNamespace(run_task=lambda *args, **kwargs: ("answer", [], UsageStats(usage_unknown=True), None))
     monkeypatch.setattr(agent, "create_target", lambda *args, **kwargs: adapter)
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
@@ -110,18 +139,17 @@ def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch
     monkeypatch.setenv("MODEL_NAME", "fixture")
     task = Task("task", "content", "test", {"prompt": "question"})
 
-    for required in (True, False):
-        harness.requires_usage = required
-        if required:
-            with pytest.raises(AdapterError, match="usage incomplete") as failure:
-                harness.execute(snapshot.snapshot_id, task, timeout=5)
-            assert failure.value.facts["status"] == "failed"
-            assert failure.value.facts["token_usage"]["complete"] is False
-        else:
-            result = harness.execute(snapshot.snapshot_id, task, timeout=5)
-            assert result["status"] == "completed"
-            assert result["answer"] == "answer"
-            assert result["token_usage"]["complete"] is False
+    harness.requires_usage = required
+    if required:
+        with pytest.raises(AdapterError, match="usage incomplete") as failure:
+            harness.execute(snapshot.snapshot_id, task, timeout=5)
+        assert failure.value.facts["status"] == "failed"
+        assert failure.value.facts["token_usage"]["complete"] is False
+    else:
+        result = harness.execute(snapshot.snapshot_id, task, timeout=5)
+        assert result["status"] == "completed"
+        assert result["answer"] == "answer"
+        assert result["token_usage"]["complete"] is False
 
 
 @pytest.mark.parametrize("attempts,enabled", [(0, True), (1, False)])

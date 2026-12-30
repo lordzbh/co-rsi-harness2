@@ -3,11 +3,12 @@
 
 import importlib.util
 import json
+import shutil
 
 import pytest
 import yaml
 
-from corsi.kernel.registry import builtin_registry
+from corsi.orchestration.registry import builtin_registry
 from tests.support.paths import PROJECT
 
 
@@ -17,11 +18,36 @@ def artifact_api():
     spec = importlib.util.spec_from_file_location("artifact_api_test", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    try:
+        yield module
+    finally:
+        module.load_ownership().release_all()
 
 
-def test_operator_catalog_lists_every_registered_operator_in_supported_stages(artifact_api):
-    catalog = artifact_api.dispatch("GET", "/api/bootstrap", query={"refresh": "true"}, default_root=str(PROJECT))
+@pytest.fixture
+def artifact_workspace(tmp_path):
+    """Requests must acquire their own Lab lock even while the checkout serves a live UI."""
+    for folder in ("corsi", "examples/paper_refinement", "examples/cannbench"):
+        shutil.copytree(PROJECT / folder, tmp_path / folder, ignore=shutil.ignore_patterns("__pycache__", ".venv*"))
+    shutil.copyfile(PROJECT / "pyproject.toml", tmp_path / "pyproject.toml")
+    return tmp_path
+
+
+def test_paper_template_uses_catalog_and_preserves_legacy_layout(artifact_api, tmp_path):
+    core = artifact_api.load_core()
+    catalog = tmp_path / core.OFFICIAL_CASES
+    catalog.parent.mkdir(parents=True)
+    assert core._paper_template(tmp_path).as_posix() == "examples/paper_refinement/recipe.yaml"
+    catalog.write_text("examples:\n  paper_refinement:\n    recipe: examples/paper/alternative.yaml\n")
+    assert core._paper_template(tmp_path).as_posix() == "examples/paper/alternative.yaml"
+    catalog.write_text("examples:\n  paper_refinement:\n    recipe: examples/../outside.yaml\n")
+    with pytest.raises(core.LabError, match="案例目录"):
+        core._paper_template(tmp_path)
+
+
+def test_operator_catalog_lists_every_registered_operator_in_supported_stages(artifact_api, artifact_workspace):
+    catalog = artifact_api.dispatch("GET", "/api/bootstrap", query={"refresh": "true"}, default_root=str(artifact_workspace))
+    assert catalog["success"], catalog
     stages = {"select", "rollout", "diagnose", "optimize", "filter", "gate"}
     expected = {(entry.stage, entry.name): entry for entry in builtin_registry().list() if entry.stage in stages}
     rows = catalog["operators"]
@@ -65,7 +91,7 @@ def test_paper_artifacts_skip_malformed_archive_lines(artifact_api, tmp_path):
     from corsi.contracts.models import FileState
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 
-    for directory in ("examples", "src/corsi", "library"):
+    for directory in ("examples", "corsi"):
         (tmp_path / directory).mkdir(parents=True)
     run = tmp_path / "local_runs/paper/run"
     (run.parent / "logs").mkdir(parents=True)
@@ -109,15 +135,15 @@ def test_paper_artifacts_skip_malformed_archive_lines(artifact_api, tmp_path):
     assert response["snapshots"][1]["changes"] == [{"path": "main.tex", "kind": "modified", "added": 1, "removed": 1}]
 
 
-def test_single_method_preserves_task_protocols(artifact_api):
+def test_single_method_preserves_task_protocols(artifact_api, artifact_workspace):
     core = artifact_api.load_core()
-    methods = core.list_method_templates(PROJECT)
+    methods = core.list_method_templates(artifact_workspace)
     assert next(m for m in methods if m["id"] == "artifact_single")["operators"]["optimize"] == "artifact_agent"
     result = artifact_api.dispatch(
         "POST",
         "/api/experiment",
         body=dict(
-            root=str(PROJECT),
+            root=str(artifact_workspace),
             base="artifact:paper_refinement",
             name="single-parity-preview",
             method="artifact_single",
@@ -127,10 +153,8 @@ def test_single_method_preserves_task_protocols(artifact_api):
     )
     assert result["success"], result
     recipe = yaml.safe_load(result["content"])
-    baseline, _ = core._load_artifact_template(PROJECT / "examples/paper_refinement/rsi-lab-artifact.yaml")
-    original = core._artifact_recipe(
-        baseline, core._load_artifact_template(PROJECT / "examples/paper_refinement/rsi-lab-artifact.yaml")[1], {}
-    )
+    baseline, manifest = core._load_artifact_template(artifact_workspace / "examples/paper_refinement/rsi-lab-artifact.yaml")
+    original = core._artifact_recipe(baseline, manifest, {})
     assert recipe["evaluation"] == original["evaluation"]
     bindings = recipe["orchestrator"]["operators"]
     assert bindings["filter"]["use"] == "task_function_filter"
@@ -141,7 +165,7 @@ def test_single_method_preserves_task_protocols(artifact_api):
     for stage in ("diagnose", "optimize"):
         assert bindings[stage] == original["orchestrator"]["operators"][stage]
     runner = core._cannbench_runner()
-    value = runner.configuration(core, PROJECT, dict(method="artifact_single"))
+    value = runner.configuration(core, artifact_workspace, dict(method="artifact_single"))
     assert value["operators"]["diagnose"] == "artifact_agent_diagnoser"
     assert value["operators"]["optimize"] == "artifact_agent"
     assert runner.OPERATORS["gate"] == "task_function_gate"

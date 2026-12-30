@@ -6,7 +6,7 @@ import pytest
 from examples.cannbench.knowledge.build_bundle import SKILLS, build_bundle
 from examples.cannbench.knowledge.knowledge_query import read, search
 from examples.cannbench.optimize_operator import build_recipe, prepare_seed
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import inputs
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import inputs
 from tests.unit_tests.examples.cannbench.knowledge_files import resources
 
 
@@ -37,7 +37,7 @@ def test_cann_profile_assembly_and_legacy_compatibility(tmp_path, monkeypatch, f
         optimization_flow=flow,
     ).config
     stages = config["orchestrator"]["operators"]
-    from corsi.kernel.registry import builtin_registry
+    from corsi.orchestration.registry import builtin_registry
 
     generic_modules = {entry.module for entry in builtin_registry().list(scope="generic")}
     assert all(binding["module"] in generic_modules for binding in stages.values())
@@ -47,22 +47,21 @@ def test_cann_profile_assembly_and_legacy_compatibility(tmp_path, monkeypatch, f
         assert stages["select"]["config"]["count"] == 4
         assert stages["diagnose"]["name"] == "JointArtifactAgentDiagnoser"
         assert stages["diagnose"]["config"]["benchmark_tools"] == []
-        assert stages["optimize"]["config"]["benchmark_tools"] == [
-            "profile",
-            "compare_sources",
-            "validate_public",
-        ]
-        assert stages["filter"]["config"]["parameters"] == {"validation": "public"}
+        assert stages["optimize"]["config"]["benchmark_tools"] == []
+        assert stages["filter"]["config"]["parameters"] == {}
+        assert stages["diagnose"]["config"]["delivery_policy"] == "strict"
         assert stages["gate"]["config"]["function"]["name"] == "admit_exploration"
         assert config["loop"]["scheduling"]["quotas"]["compute"]["slots"] == 4
         assert config["loop"]["scheduling"]["quotas"]["search"]["frontier"] == 4
         assert config["evaluation"]["benchmark"]["config"]["eval"]["device_selection"]["policy"] == "least_busy"
-        assert "ALL public cases" in (seed / "context/IMPLEMENT.md").read_text()
+        assert "platform" in (seed / "context/IMPLEMENT.md").read_text()
     else:
         assert stages["select"]["name"] == "GreedyBest"
-        assert stages["optimize"]["config"]["benchmark_tools"] == ["profile", "compare_sources"]
-        assert stages["filter"]["config"]["parameters"] == {"validation": "ablation"}
+        assert stages["optimize"]["config"]["benchmark_tools"] == []
+        assert stages["filter"]["config"]["parameters"] == {}
         assert stages["gate"]["config"]["function"]["name"] == "admit"
+    assert stages["optimize"]["config"]["delivery_policy"] == "platform"
+    assert not stages["optimize"]["config"]["session_service"]["config"]["require_delivery_validation"]
 
 
 def test_cann_parallel_agent_selector_remains_explicitly_available(tmp_path, monkeypatch):
@@ -151,8 +150,8 @@ def test_task_files_are_frozen_and_source_bundle_is_preserved(tmp_path):
     dataset, source, _ = inputs(tmp_path)
     bundle = resources(tmp_path / "bundle")
     seed = prepare_seed(source, tmp_path / "seed", dataset_root=dataset, operator="level1/exp", knowledge_dir=bundle)
-    for name in ("KNOWLEDGE.md", "task.json", "DIAGNOSIS.md", "IMPLEMENT.md"):
-        assert (seed / "context" / name).is_file()
+    missing = [name for name in ("KNOWLEDGE.md", "task.json", "DIAGNOSIS.md", "IMPLEMENT.md") if not (seed / "context" / name).is_file()]
+    assert not missing, f"missing context files: {missing}"
     assert (seed / "context/knowledge/ROUTING.md").read_bytes() == (bundle / "ROUTING.md").read_bytes()
     assert not (seed / "context/golden.py").exists()
     (bundle / "ROUTING.md").write_text("external change")

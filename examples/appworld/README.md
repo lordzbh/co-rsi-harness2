@@ -1,7 +1,6 @@
 # AppWorld 交互式 Benchmark
 
-通过 [experiment.yaml](experiment.yaml) 做冻结评估，或通过 [evolution.yaml](evolution.yaml) 做一轮 GEPA 演进；两者使用 `benchmark.use: appworld` 和
-`agent.backend: appworld`。这个 Harness 复用 LiteAgent，Agent 使用
+通过 [experiment.yaml](experiment.yaml) 做冻结评估，或通过 [evolution.yaml](evolution.yaml) 做一轮 GEPA 演进；两者使用 `benchmark.use: appworld`，并复用 `target.backend: liteagent`（`resources: resources`）。AppWorld 交互环境由 Benchmark 通过通用 `interactive_env` 执行契约提供，Agent 使用
 `appworld_execute` 多轮提交 Python、观察返回值并继续操作应用。最终文字不参与判分，
 执行进程交回数据库状态，Benchmark 在独立受管进程中装配隐藏测试并调用官方 `evaluate_task()`。
 正常交互结束但没有最终文字时仍导出状态判分；模型调用错误、工具设施错误和清理不确定仍为失败。
@@ -10,17 +9,17 @@
 
 真实环境使用 Linux/WSL 和 Python 3.11–3.13。AppWorld 0.1.3.post1 的单次代码超时
 依赖 `SIGALRM`，因此不支持 Windows 原生执行。CO-RSI 主环境按仓库
-[安装指南](../../docs/zh/how-to/install.md)准备。AppWorld 可放在独立环境，避免与 Agent
+[安装指南](../../docs/zh/how-to/setup/install.md)准备。AppWorld 可放在独立环境，避免与 Agent
 依赖混装；运行时不会自动下载、安装或启动共享 AppWorld 服务。
 
 ```bash
 python3.11 -m venv /opt/appworld-venv
-/opt/appworld-venv/bin/pip install -r adapters/benchmarks/appworld/requirements.txt
+/opt/appworld-venv/bin/pip install -r corsi/adapters/benchmark/appworld/requirements.txt
 /opt/appworld-venv/bin/appworld install
 /opt/appworld-venv/bin/appworld download data --root /opt/appworld
 ```
 
-复制 YAML 后设置 `benchmark.config.root`、`benchmark.config.appworld_python` 和 `agent.target.appworld_python`。
+复制 YAML 后设置 `benchmark.config.root` 和 `benchmark.config.appworld_python`。
 前者指含 `data/` 的 AppWorld 根目录，后者指已安装固定版本及官方应用代码的解释器。
 模型连接通过 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `MODEL_NAME` 引用，密钥不写入 YAML。
 
@@ -35,7 +34,7 @@ uv run corsi report --output runs/appworld
 默认例子只评测一项 Test、一次重复，最多 50 个模型回合；`run` 会真实调用模型。
 `prepare --offline` 不调用模型，且不会联网下载数据。
 
-Docker 构建和 WorkSwarm 启动命令见 [容器指南](../../containers/appworld/README.md)。
+Docker 构建和 WorkSwarm 启动命令见 [容器指南](../../examples/appworld/docker/README.md)。
 
 ## 镜像、任务隔离与目录归属
 
@@ -57,21 +56,20 @@ Docker 构建和 WorkSwarm 启动命令见 [容器指南](../../containers/appwo
 和[官方执行隔离说明](https://github.com/StonyBrookNLP/appworld/blob/v0.1.3/README.md#lock-code-execution-safety)。
 
 ```text
-adapters/benchmarks/appworld/
+corsi/adapters/benchmark/appworld/
 ├── data.py          # Experiment 选题、清单、摘要与数据物化
 ├── benchmark.py     # resolve_config / prepare / create / grade
+├── environment.py   # 实现通用 InteractiveEnvironment 双通道协议
 ├── scoring.py       # 独立官方评分进程的受管调用
 ├── session.py       # 固定 SDK 环境、状态导出与官方评分入口
 └── requirements.txt # 独立环境中的 AppWorld 版本
-adapters/targets/appworld.py       # 复用 LocalTarget，校验并发布状态工件
-src/corsi/agents/appworld/         # Harness 注册资源、候选执行与交互工具
-containers/appworld/              # 可复现镜像构建入口
+examples/appworld/docker/              # 可复现镜像构建入口
 examples/appworld/                # 冻结评估与 GEPA 单轮演进配置
 tests/{unit_tests,system_tests}/adapters/benchmarks/appworld/
 ```
 
-Benchmark 和 Harness 分别登记在 `adapters/benchmarks/registry.py` 与
-`src/corsi/agents/registry.py`。共享框架接口保持原状，具体 AppWorld 行为由这些适配模块维护。
+Benchmark 登记在 `corsi/adapters/benchmark/registry.py`；AppWorld 不再在 `corsi/harness/registry.py`
+注册专用 Harness，而是通过通用 `interactive_env` 协议复用 `LocalTarget` 与 `LiteAgent`。共享框架接口保持通用，具体 AppWorld 行为由上述 Benchmark 适配模块维护。
 全量运行沿用相同镜像和逐题生命周期；复制示例后按官方题池大小设置 `counts`，并重新设置
 模型调用、总 Token 和运行时限。单轮示例中的 1/1/1 规模和额度只用于接入冒烟。
 
@@ -183,8 +181,8 @@ Worker 输出上限从 4096 提高至 16384，避免诊断响应被截断；演�
 修复前的运行保留在各自目录；数据、协议或实现变化后使用新目录，其他 Benchmark 的配置不变。
 
 ```bash
-uv run --no-sync pytest -q tests/unit_tests/adapters/benchmarks/appworld/
-uv run --no-sync pytest -q tests/system_tests/adapters/benchmarks/appworld/
+uv run --no-sync pytest -q tests/unit_tests/adapters/benchmark/appworld/
+uv run --no-sync pytest -q tests/system_tests/adapters/benchmark/appworld/
 ```
 
 上游接口依据：[固定发行版](https://pypi.org/project/appworld/0.1.3.post1/)、

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.run.experiment import plan_experiment
+from corsi.application.experiment import plan_experiment
 from tests.unit_tests.run.experiment_configurations import configuration, write_config
 
 
@@ -21,7 +21,7 @@ from tests.unit_tests.run.experiment_configurations import configuration, write_
 def test_plan_and_doctor_read_the_selected_runtime_metadata(
     tmp_path, monkeypatch, target_backend, worker_backend, separate
 ):
-    from corsi.doctor import environment_checks
+    from corsi.application.doctor import environment_checks
 
     target_root = tmp_path / "target-env"
     worker_root = tmp_path / "worker-env" if separate else target_root
@@ -46,29 +46,29 @@ def test_plan_and_doctor_read_the_selected_runtime_metadata(
     def forbidden(*args, **kwargs):
         pytest.fail("A planning or Doctor path started the backend probe")
 
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.load_environment", load)
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.check_environment", forbidden)
-    agent = dict(environment=str(target_root)) if target_backend == "jiuwenswarm" else {}
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", load)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.check_environment", forbidden)
+    target = dict(environment=str(target_root)) if target_backend == "jiuwenswarm" else {}
     path = write_config(
         tmp_path / "env.yaml",
         harness=target_backend,
         dataset="sampled",
-        overrides=dict(agent=agent),
+        overrides=dict(target=target),
     )
     if separate:
         config = yaml.safe_load(path.read_text())
-        worker_options = configuration(harness=worker_backend, dataset="sampled")["agent"]["worker"]
-        config["agent"]["worker"] = dict(worker_options, backend=worker_backend, environment=str(worker_root))
+        worker_options = configuration(harness=worker_backend, dataset="sampled")["worker"]
+        config["worker"] = dict(worker_options, backend=worker_backend, environment=str(worker_root))
         path.write_text(yaml.safe_dump(config))
     recipe = plan_experiment(path, tmp_path / "planned")["recipe"]
-    expected_reads = ([target_root] if target_backend == "jiuwenswarm" and not separate else []) + (
+    expected_reads = ([target_root] if target_backend == "jiuwenswarm" else []) + (
         [worker_root] if separate else []
     )
     assert reads == expected_reads
     target = recipe["target"]["adapter"]["config"]
     worker = recipe["worker"]["client"]["config"]
     assert target["backend"] == target_backend
-    assert target.get("environment") == (str(target_root) if target_backend == "jiuwenswarm" and not separate else None)
+    assert target.get("environment") == (str(target_root) if target_backend == "jiuwenswarm" else None)
     assert worker["backend"] == worker_backend
     assert worker["environment"] == str(worker_root)
     assert worker["source_dir"] == str(worker_root / "sources/jiuwenswarm")

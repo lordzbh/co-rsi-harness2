@@ -7,13 +7,13 @@ author_email: zhangzhongteng1@huawei.com
 modules:
 - sandbox
 files:
-- src/corsi/kernel/evaluation/managed.py
-- src/corsi/substrate/sandbox/audit.py
-- src/corsi/substrate/sandbox/client.py
-- src/corsi/substrate/sandbox/broker.py
-- src/corsi/substrate/sandbox/experiment_broker.py
-- src/corsi/substrate/sandbox/git_workspace.py
-- src/corsi/kernel/execution/supervisor.py
+- corsi/kernel/evaluation/managed.py
+- corsi/substrate/sandbox/audit.py
+- corsi/substrate/sandbox/client.py
+- corsi/harness/transport/acp.py
+- corsi/harness/runtime/protocol.py
+- corsi/substrate/sandbox/git_workspace.py
+- corsi/substrate/execution/supervisor.py
 ---
 
 
@@ -46,7 +46,7 @@ files:
 
 原 Broker 对从未准入的作用域发布清理墓碑，记录无资源和镜像，并拒绝迟到的创建。该证据确认无模型调用。Target 连接被拒绝时，评估核实原执行结束、所有作用域已清理，且每个作用域提供未准入证据或完整且无违规的模型账单，才按原预算重新派发。已回收账单计入原执行，缺失审计的已准入作用域继续视为用量未知。
 
-[reconcile_scopes](../../../src/corsi/substrate/sandbox/client.py)仅在所属 Worker 已确认停止后调用。Broker 地址变化、清理未确认、审计读取或保存失败时保留阻断；已保存审计可复用，不为补账重发模型请求。
+[reconcile_scopes](../../../corsi/substrate/sandbox/client.py)仅在所属 Worker 已确认停止后调用。Broker 地址变化、清理未确认、审计读取或保存失败时保留阻断；已保存审计可复用，不为补账重发模型请求。
 
 ## 3. 错误与有限恢复
 
@@ -56,17 +56,19 @@ logs/delete 对暂时 HTTP 408、429、500、502、503、504 及指定连接异�
 
 ## 4. Experiment Broker 流结算
 
-Experiment 使用 `corsi-stream-settlement-v1` 能力，客户端在 Task 启动前核对能力。可信镜像和模型许可来自 `config/broker.yaml`；本次调用自己的轮数与输出上限仍参与校验。
+Experiment 使用 `corsi-stream-settlement-v1` 能力，客户端在 Task 启动前核对能力。可信镜像和模型许可来自 `corsi/substrate/sandbox/broker.yaml`；本次调用自己的轮数与输出上限仍参与校验。
 
 Task 结束后最多进行 30 秒的有界结算，回收已经派发请求的事实，不延长原回答 deadline、不新增请求、不接纳迟到答案。取消或结算到期保留 unsettled/target_exit 与清理义务。流式配置固定在载荷中，协议校验不完整时保留失败回执，不自动补发或填零。
 
-具体流传输见 [Experiment Broker](../../../src/corsi/substrate/sandbox/experiment_broker.py)与[客户端桥](../../../src/corsi/adapters/shared/broker_task.py)。本地服务凭据与 Engine 身份核对由 [local_broker.py](../../../src/corsi/substrate/sandbox/local_broker.py)维护；本规约不改变主动安装、下载或真实模型调用的授权范围。
+> 注：旧版 `experiment_broker.py`、`broker_task.py` 与 `local_broker.py` 已随统一 ACP 架构退役，本规约中旧 Broker 生命周期条款仅作历史归档对照。
+
+当前统一传输与运行时生命周期由 [ACP 传输](../../../corsi/harness/transport/acp.py)、[RuntimeProvider](../../../corsi/harness/runtime/protocol.py) 与 [沙箱 Agent Target](../../../corsi/adapters/target/sandbox_agent.py) 维护；本规约不改变主动安装、下载或真实模型调用的授权范围。
 
 ### Git 工作区能力
 
-显式 Git 工作区调用要求 Broker 提供 `task_workspace_v1`，并使用含所选 Harness 工作区入口的 Task 镜像。Broker 按受信工件回执校验来源及摘要，只读挂载工作区归档。Task 在自己的运行目录准备可写副本。通用工件存储使用 `CORSI_GIT_WORKSPACE_ARTIFACTS`，沿用旧存储配置时接受 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS`。冻结旧调用沿用其 Broker 传输和匹配的镜像。[工作区与评分契约](S-38-swebench.md)
+Git 工作区调用要求 Broker 提供 `task_workspace_v1`，并使用含所选 Harness 工作区入口的 Task 镜像。Broker 从 `CORSI_GIT_WORKSPACE_ARTIFACTS` 指定的受信工件存储核对回执和摘要，只读挂载工作区归档。沿用旧部署时也可从 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 查找受信工件。两个目录均配置时，优先使用当前配置，工件回执缺失时查询旧目录。Task 在自己的运行目录准备可写副本。[工作区与评分契约](S-38-swebench.md)
 
-Harness 的工作区回调解释后端原生终态。Broker 确认容器回收与可信网关审计，并核对本次应回收的产物。补丁导出错误按失败保留。显式工作区的停止原因归档为 `workspace_stop`，旧 Task 回执由宿主在归档前归一化。冻结旧协议沿用原事件名称。
+Harness 的工作区回调解释后端原生终态。Broker 确认容器回收与可信网关审计，并核对本次应回收的产物。补丁导出错误按失败保留。工作区的停止原因归档为 `workspace_stop`。
 
 ### 可信模型流传输
 
@@ -92,7 +94,7 @@ Harness 的工作区回调解释后端原生终态。Broker 确认容器回收�
 
 具备 `execution_artifacts_v1` 的 Broker 接受 `execution_artifacts` 映射。每次执行采集合并日志和最多八个相对于 `/tmp/task` 的普通文件，单项默认保留开头最多 64 MiB。运行与部署的产物限额接受字节数或正整数乘积，解析后按字节校验。部署可以设置 `CORSI_BROKER_MAX_ARTIFACT_BYTES`，Target 可通过 `max_artifact_bytes` 申请部署额度内的单项字节上限。显式申请要求 Broker 提供 `artifact_size_limit_v1`，超出部署额度的申请在派发前拒绝。产物超过留存上限时，清单记录原始长度、保留长度、保留前缀的摘要及原因 `size_limit`。可选产物截断可随成功结果归档。内联日志、文件及消息保护继续使用既有传输上限。Broker 在启动 Task 前连接输出流。采集连接中断时清单报告已保留的日志前缀。缺失、截断、执行中断及留存过期分别记录。必需文件证据不完整时，该次评测不得标为完整。
 
-`artifact` 使用既有执行身份认证，单次读取最多 1 MiB。确认资源清理后仍可重试下载。归档校验长度和摘要并发布私有清单后，客户端调用 `release_artifacts`。在缺少确认时，资源清理确认后的留存期为 24 小时。已提交评测引用永久清单和已发布文件，Archive 按记录 ID、路径及字节范围读取。摘要用于内容校验，访问资格由记录关联和授权控制。
+`artifact` 使用既有执行身份认证，单次读取最多 1 MiB。确认资源清理后仍可重试下载。归档校验长度和摘要并发布私有清单后，客户端调用 `release_artifacts`。Broker 创建执行时固定留存期，资源清理确认后开始计时，缺少客户端确认时在到期后清除副本。默认 24 小时，可在外部 Broker 的 `sandbox.artifact_retention_seconds` 设置，也可通过 `CORSI_BROKER_ARTIFACT_RETENTION_SECONDS` 覆盖。旧执行缺少固定留存期时使用 24 小时。清理已经确认的旧执行沿用当时记录的清理时间。已提交评测引用永久清单和已发布文件，Archive 按记录 ID、路径及字节范围读取。摘要用于内容校验，访问资格由记录关联和授权控制。
 
 ### 编辑 Worker 历史查询
 
@@ -104,11 +106,12 @@ Target 类可通过 `broker_requirements(config)` 声明 `container_image`、`ga
 
 ## 5. 验证入口
 
+旧版 Broker 生命周期测试（`test_sandbox_broker.py`、`test_sandbox_audit_recovery.py`、`test_control_retry.py`、`test_experiment_broker.py`）已随 Legacy Broker 退役。当前统一 ACP 传输与运行时验证见：
+
 | 检查 | 入口 |
 | --- | --- |
-| 身份冲突、创建中断、提前删除与资源归属 | [test_sandbox_broker.py](../../../tests/unit_tests/substrate/test_sandbox_broker.py) |
-| 清理成功但审计缺失、恢复与未知用量 | [test_sandbox_audit_recovery.py](../../../tests/unit_tests/substrate/test_sandbox_audit_recovery.py) |
-| 幂等操作重试及禁止重发 | [test_control_retry.py](../../../tests/unit_tests/substrate/sandbox/test_control_retry.py) |
-| Experiment 实际传输与结算 | [test_experiment_broker.py](../../../tests/system_tests/substrate/sandbox/test_experiment_broker.py) |
+| 运行时生命周期与隔离 | [test_runtime_providers.py](../../../tests/unit_tests/harness/runtime/test_runtime_providers.py) |
+| ACP 命令传输与取消回收 | [test_command_transport.py](../../../tests/unit_tests/harness/transport/test_command_transport.py) |
+| 零 `corsi` 容器 MCP 中继 | [test_mcp_relay.py](../../../tests/unit_tests/substrate/sandbox/test_mcp_relay.py) |
 
-前面三项以协议和故障构造为主；真实 Docker 与模型传输验收须单独注明环境和实际执行范围。
+真实 Docker 与模型传输验收须单独注明环境和实际执行范围。

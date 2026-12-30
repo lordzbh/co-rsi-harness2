@@ -68,7 +68,7 @@ The default orchestrator attempts one edit at a time. The multi-candidate orches
 
 ![Two search flows using the same operators](../images/architecture/orchestrator-search.svg)
 
-Other orchestrators include `tree_exploration` for multi-parent evolution trees, `artifact_group` for collaborative group optimization, and `evaluation` for evaluation alone. GEPA, ACE, AHE, OPRO, and RRSI also have native orchestration. Between rounds, `corsi hotfix` can change operators, workers, and budget limits. [Default](../../../library/common/orchestrators/default.py) · [Multi-candidate](../../../library/common/orchestrators/multi_candidate.py) · [Tree exploration](../../../library/common/orchestrators/tree_exploration.py)
+Other orchestrators include `tree_exploration` for multi-parent evolution trees, `artifact_group` for collaborative group optimization, `composite` for cross-layer flows, and `evaluation` for evaluation alone. The repository also ships 21 algorithm orchestrators plus the `model_harness_rsi` operator pack (including GEPA, ACE, AHE, OPRO, RRSI, SkillOpt, and AutoSaddler; see [Built-in orchestrators and algorithms](../reference/orchestrator-catalog.md)). Between rounds, `corsi hotfix` can change operators, workers, and budget limits. [Default](../../../corsi/orchestration/orchestrator/default.py) · [Multi-candidate](../../../corsi/orchestration/orchestrator/multi_candidate.py) · [Tree exploration](../../../corsi/orchestration/orchestrator/tree_exploration.py)
 
 <a id="alternating-across-layers"></a>
 
@@ -88,7 +88,7 @@ In Harness–Model or Artifact–Harness evolution, changes to an outer layer ca
 | Change call counts, concurrency, or transitions | **Orchestrator** | Share one diagnosis across branches or switch stages when progress stalls. |
 | Change both topology and policy | **Orchestrator and Operator** | Select multiple parents with a dedicated operator and allocate branch budgets in the orchestrator. |
 
-Custom orchestrators invoke stages through the managed runtime with stable logical call keys. The kernel commits results by key so recovery can reuse completed stages and distinguish the edits and decisions of different branches. [Managed runtime](../../../src/corsi/orchestration/runtime.py) · [Execution and recovery](execution-and-recovery.md)
+Custom orchestrators invoke stages through the managed runtime with stable logical call keys. The kernel commits results by key so recovery can reuse completed stages and distinguish the edits and decisions of different branches. [Managed runtime](../../../corsi/orchestration/runtime.py) · [Execution and recovery](execution-and-recovery.md)
 
 ---
 
@@ -100,10 +100,11 @@ Algorithms use common accounting and execution rules so outcomes and costs can b
 
 | Service | Mechanism |
 | --- | --- |
-| **Version management** | Immutable content snapshots and append-only records link parents, candidates, evidence, and decisions for rapid rollback. Snapshots can reference externally stored model weights. |
+| **Version management** | Dual-line content-addressed storage under `.corsi-store/` (CAS `TreeManifest` objects + read-only `BlobStore` leaf pool). Large model weights are linked via lightweight `model/checkpoint_ref.json` pointers and protected by `PinRegistry`. [Storage and workspaces](storage-and-workspace.md) |
+| **Scheduling and recovery** | `Coordinator` implements a 4-stage lifecycle, dual clocks (`wall_deadline` / `working_limit`), and 4-D orthogonal quotas (`loop.scheduling`). `scheduling.sqlite3` (WAL + fencing tokens) owns runtime/lease state separately from `archive.jsonl`. |
 | **Trajectories and data** | Associate execution traces, tool calls, and stage outputs with tasks, versions, and call keys for diagnosis and training data preparation. |
-| **Independent evaluation** | Separate Train, Validation, and Sealed Test for tasks with reference answers. For open-ended tasks, combine deterministic checks with anonymous comparisons in both presentation orders. |
-| **Isolation** | Scope controls visibility and actual-diff checks catch unauthorized edits. ExperimentBroker runs container tasks in credential-free sandboxes, with upstream credentials held by a separate model gateway. |
+| **Independent evaluation** | Separate Train, Validation, and Sealed Test for reference-answer benchmarks; two-stage Stage A/B sandboxed execution and offline regrading (`ArtifactManifest`) for container/Harbor tasks; declarative checks and swapped-order blind judging for open-ended tasks. [Evaluation and metering](evaluation-and-comparison.md) |
+| **Isolation** | V2 three-boundary clean sandbox separating host control plane, execution backends (`os_light` `bwrap`+seccomp / `seatbelt`, `docker` `runc`/`runsc`, `remote_broker`), and trusted Egress Vault, fail-closed along `ISOLATION_RANK`. [Sandbox architecture](sandbox-architecture.md) |
 | **Costs and metrics** | Track tokens, time, and budgets separately for Target inference and Worker development. Run preflight checks with `doctor` and audit four comparability conditions after execution. |
 
 For Optimize, the kernel checks the workspace diff against Scope and stores the candidate snapshot before committing the stage. After a network interruption or container timeout, `--resume` checks saved records against stable call keys to reuse completed work and avoid duplicate dispatch. [Execution and recovery](execution-and-recovery.md) · [Evaluation and comparison](evaluation-and-comparison.md)
@@ -125,7 +126,7 @@ A recipe can replace external components independently while retaining the orche
 | Dataset, task environment, or scoring protocol | **Benchmark** | Prepare fixed task splits, deliver isolated environment payloads, and generate comparable evaluation reports. |
 | Fine-tuning, reinforcement learning, or weight merging | **Trainer** *(model evolution extension)* | Receive decontaminated training data and a parent model reference, and return updated weight references and compute usage. |
 
-A harness such as LiteAgent, JiuwenSwarm, or Codex can take the Target role, the Worker role, or both, according to its supported interfaces. For example, LiteAgent acting as Target answers a SearchQA question using the specified snapshot. Acting as Worker, it edits a prompt and returns the workspace changes. Each role has its own configuration and usage accounting. [Contracts](../../../src/corsi/contracts/) · [Adapters](../../../src/corsi/adapters/)
+A harness such as LiteAgent, JiuwenSwarm, or Codex can take the Target role, the Worker role, or both, according to its supported interfaces. For example, LiteAgent acting as Target answers a SearchQA question using the specified snapshot. Acting as Worker, it edits a prompt and returns the workspace changes. Each role has its own configuration and usage accounting. [Contracts](../../../corsi/contracts/) · [Adapters](../../../corsi/adapters/)
 
 <a id="source-directories"></a>
 
@@ -133,16 +134,17 @@ A harness such as LiteAgent, JiuwenSwarm, or Codex can take the Target role, the
 
 | Directory | Responsibility |
 | --- | --- |
-| [`src/corsi/contracts/`](../../../src/corsi/contracts/) | Operator interfaces, stage models, and input/output validation |
-| [`src/corsi/orchestration/`](../../../src/corsi/orchestration/) | Operator binding, input adaptation, and managed calls |
-| [`src/corsi/kernel/`](../../../src/corsi/kernel/) | Scheduling, commits, stable call keys, and recovery |
-| [`src/corsi/substrate/`](../../../src/corsi/substrate/) | Scope enforcement, snapshots, sandbox broker, model gateway, evaluation, metering, and observability |
-| [`src/corsi/adapters/`](../../../src/corsi/adapters/) · [`src/corsi/agents/`](../../../src/corsi/agents/) | Shared adapter utilities for Target, Worker, and Benchmark, plus harness-specific backend environments |
-| [`adapters/benchmarks/`](../../../adapters/benchmarks/) | Official registry, task preparation, and scoring implementations |
-| [`library/`](../../../library/) | Shared stage operators (`common/`), built-in algorithm recipes (`algorithms/`), and domain strategies (`domains/`) |
-| [`src/corsi/run/`](../../../src/corsi/run/) · [`src/corsi/views/`](../../../src/corsi/views/) | CLI, recipe assembly, resume and hotfix entry points, archive views, and comparison reports |
-| [`plugins/rsi-lab/`](../../../plugins/rsi-lab/) | WorkSwarm desktop plugin and experiment interface |
+| [`corsi/contracts/`](../../../corsi/contracts/) | Operator interfaces, stage models, and input/output validation |
+| [`corsi/substrate/`](../../../corsi/substrate/) | Scope enforcement, dual-line CAS snapshots (`storage/`), V2 sandbox (`sandbox/`), container builders (`container/`), SQLite leasing (`leasing/`), metering, and observability |
+| [`corsi/kernel/`](../../../corsi/kernel/) | Step execution, two-stage evaluation (`evaluation/`), checkpoints and branching (`checkpoint/`), version lineage, and recovery |
+| [`corsi/orchestration/`](../../../corsi/orchestration/) | Shared stage operators (`operator/`), generic orchestrators (`orchestrator/`), managed runtime, and registry (`registry.py`) |
+| [`corsi/algorithm/`](../../../corsi/algorithm/) | 22 built-in evolution algorithm recipes and dedicated operators (GEPA, ACE, AHE, OPRO, RRSI, SkillOpt, AutoSaddler, etc.) |
+| [`corsi/harness/`](../../../corsi/harness/) | Harness capabilities and runtime definitions (LiteAgent, JiuwenSwarm, Codex, DSH, Pi, Claude Code) |
+| [`corsi/adapters/`](../../../corsi/adapters/) | Official adapters (`benchmark/`, `target/`, `worker/`) and shared utilities (`shared/`) |
+| [`corsi/application/`](../../../corsi/application/) | Experiment assembly, minimal recipe resolution, `init`/`doctor`/`hotfix` orchestration, and example catalog (`catalog/`) |
+| [`corsi/report/`](../../../corsi/report/) · [`corsi/cli/`](../../../corsi/cli/) | Archive comparison reports and unified CLI entrypoints (14 subcommands) |
+| [`corsi/lab/`](../../../corsi/lab/) · [`plugins/rsi-lab/`](../../../plugins/rsi-lab/) | Standalone RSI Lab web app (including `LocalModelRunner` protocol and static assets) and WorkSwarm plugin |
 
-For container tasks, Target sends the task and candidate snapshot to the broker. The broker manages the task container. A separate Responses gateway holds upstream credentials and records usage. These components share process management and sandbox command handling. [Broker task client](../../../src/corsi/adapters/shared/broker_task.py) · [Broker service](../../../src/corsi/substrate/sandbox/experiment_broker.py) · [Responses gateway](../../../src/corsi/substrate/sandbox/gateways/responses.py) · [Process management](../../../src/corsi/substrate/process) · [Sandbox commands](../../../src/corsi/substrate/sandbox/process.py)
+All six harnesses execute over the unified ACP transport managed by `RuntimeProvider`, with `SandboxBackend` (`os_light` / `docker`) providing optional isolation and `mcp_relay` keeping containers free of `corsi` code (legacy `broker_task.py` and `experiment_broker.py` are retired). [ACP transport](../../../corsi/harness/transport/acp.py) · [Runtime providers](../../../corsi/harness/runtime) · [Sandbox Agent Target](../../../corsi/adapters/target/sandbox_agent.py) · [Process management](../../../corsi/substrate/process) · [Sandbox commands](../../../corsi/substrate/sandbox/process.py)
 
-**Further reading** · [Run assembly and candidate lifecycle](evolution-process.md) · [Evaluation and version comparison](evaluation-and-comparison.md) · [Execution and recovery](execution-and-recovery.md) · [Develop algorithms, benchmarks, and harnesses (Chinese)](../../zh/how-to/develop-corsi.md)
+**Further reading** · [Run identity, scheduling, leases, and recovery](execution-and-recovery.md) · [Storage, dual-line snapshots, and scoped workspaces](storage-and-workspace.md) · [Evaluation and version comparison](evaluation-and-comparison.md) · [V2 three-boundary clean sandbox architecture](sandbox-architecture.md) · [Develop algorithms, benchmarks, and harnesses](../how-to/develop-corsi.md)

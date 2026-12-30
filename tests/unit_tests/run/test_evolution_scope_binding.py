@@ -6,8 +6,8 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from corsi.agents.registry import HARNESSES, harness
-from corsi.run.experiment import ExperimentError, load_experiment
+from corsi.application.experiment import ExperimentError, load_experiment
+from corsi.harness.registry import HARNESSES, harness
 from tests.unit_tests.run.experiment_configurations import configuration, write_config, write_single_config
 
 
@@ -15,7 +15,7 @@ from tests.unit_tests.run.experiment_configurations import configuration, write_
     "override,reason",
     [
         (
-            dict(evolution=dict(readonly_components=["prompt"])),
+            dict(scope=dict(readonly=["prompt"])),
             "Editable and readonly resources must be disjoint",
         ),
     ],
@@ -36,14 +36,7 @@ def test_registered_capability_is_required_even_for_a_valid_policy(monkeypatch, 
     with pytest.raises(ValueError, match="not enabled for evolution"):
         load_experiment(write_config(tmp_path / "evolution.yaml", harness="jiuwenswarm", dataset="sampled"))
     baseline = configuration(mode="baseline", harness="jiuwenswarm", dataset="sampled")
-    # V1 Task-only baselines may omit a policy. V2's static resource policy is
-    # tested separately and must not relax this legacy capability boundary.
-    baseline.pop("evolution")
-    baseline.pop("training")
-    baseline["orchestrator"]["operators"].update(
-        diagnose=dict(module="corsi.adapters.operators.native_agent", name="NativeDiagnose"),
-        optimize=dict(module="corsi.adapters.operators.native_agent", name="NativeOptimize"),
-    )
+    baseline.pop("scope", None)
     path = tmp_path / "baseline.yaml"
     write_single_config(path, baseline)
     assert load_experiment(path)["config"]["loop"]["max_attempts"] == 0
@@ -57,9 +50,9 @@ def test_legacy_text_baseline_cannot_expand_the_trusted_resource_declaration(tmp
     path = tmp_path / "invalid.yaml"
     write_config(path, mode="baseline", harness="jiuwenswarm", dataset="sampled")
     config = yaml.safe_load(path.read_text())
-    config["agent"].update(resources="text", components=declarations)
-    config["agent"]["target"]["prompt_profile"] = "qa_text_v1"
-    config["evolution"].update(editable_components=["prompt"], readonly_components=[], modules={})
+    config["target"].update(resources="text", components=declarations)
+    config["target"]["runtime"]["prompt_profile"] = "qa_text_v1"
+    config["scope"] = dict(editable=["prompt"], readonly=[], modules={})
     config["orchestrator"]["operators"] = {}
     path.write_text(yaml.safe_dump(config))
     with pytest.raises(ValueError, match="text resources"):
@@ -67,17 +60,13 @@ def test_legacy_text_baseline_cannot_expand_the_trusted_resource_declaration(tmp
 
 
 def test_scope_compiles_editable_readonly_and_protected_resources():
-    from corsi.run.evolution import compile_policy
+    from corsi.application.evolution import compile_policy
 
     declarations = {"prompt": ["prompts/system.md"], "skill": ["skills/**"], "config": ["agent.yaml"]}
     profile = dict(
-        resources="resources",
+        target=dict(resources="resources", runtime={}),
         orchestrator=dict(use="default", operators={}),
-        evolution=dict(
-            strategy="component_rca",
-            editable_components=["prompt"],
-            readonly_components=["skill", "config"],
-        ),
+        scope=dict(editable=["prompt"], readonly=["skill", "config"]),
     )
     backend = harness("jiuwenswarm")
     scope, _ = compile_policy(

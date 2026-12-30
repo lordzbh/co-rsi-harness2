@@ -7,11 +7,11 @@ author_email: zhangzhongteng1@huawei.com
 modules:
 - benchmark-integration
 files:
-- adapters/benchmarks/registry.py
-- src/corsi/contracts/benchmark.py
-- src/corsi/substrate/evaluation/evaluator.py
-- src/corsi/substrate/preparation.py
-- src/corsi/run/experiment.py
+- corsi/adapters/benchmark/registry.py
+- corsi/contracts/benchmark.py
+- corsi/kernel/evaluation/evaluator.py
+- corsi/substrate/preparation.py
+- corsi/application/experiment.py
 sources:
 - id: D-20261109-0949-corsi-qa-benchmarks
   author: longyongliu
@@ -36,17 +36,19 @@ Benchmark 将数据或任务定义转成可执行的公开任务，再按自己�
 本模块维护 Benchmark 的接入方式、数据解释和评分实现。它覆盖多种实现，共享的是准备与判分接口，不要求所有数据集使用同一种题面、评分算法或数据来源。
 
 ```text
-adapters/benchmarks/
+corsi/adapters/benchmark/
 ├── split_dataset.py     # QA 数据切分与准备的共享逻辑
 ├── searchqa/            # 固定来源、用户输入及两种评分协议
 ├── cannbench/           # 官方评分、报告核验与阶段工具
-├── paper/               # Judge 判分与证据处理
+├── paper/               # 论文量表、证据与专用比较
+├── common/judge/        # 共用模型调用、证据检查与双向比较机制
+├── configured/          # 按任务配置组合检查
 └── games/tasks.py       # 游戏种子分区与任务计划
-adapters/benchmarks/registry.py         # 正式名称、变体与绑定声明
-src/corsi/adapters/benchmarks/registration.py # 注册数据类型、校验与按需加载
-src/corsi/contracts/benchmark.py        # Task、准备及判分契约
-src/corsi/adapters/benchmarks/binding.py # 接入及运行绑定
-library/algorithms/ace/reflection_grading.py # ACE 专属评分包装
+corsi/adapters/benchmark/registry.py         # 正式名称、变体与绑定声明
+corsi/adapters/benchmark/registration.py # 注册数据类型、校验与按需加载
+corsi/contracts/benchmark.py        # Task、准备及判分契约
+corsi/adapters/benchmark/binding.py # 接入及运行绑定
+corsi/algorithm/ace/reflection_grading.py # ACE 专属评分包装
 ```
 
 | 协作者 | 拥有的决定 | 与 Benchmark 的交接 |
@@ -58,7 +60,7 @@ library/algorithms/ace/reflection_grading.py # ACE 专属评分包装
 | Evaluator/受管执行 | 计划、调用、有限恢复、结果校验与报告 | 调用 `grade` 并按声明汇总，保存输出及判分事实 |
 | Gate | 根据正式结果决定准入 | 消费评估报告，不由 Benchmark 代做准入决策 |
 
-代码入口：[注册表](../../../../adapters/benchmarks/registry.py)、[Benchmark 契约](../../../../src/corsi/contracts/benchmark.py)、[准备数据结构](../../../../src/corsi/substrate/preparation.py)。评估调度仍由 [S-05](../../specs/S-05-evaluation-engine.md)维护；Recipe 初始化与恢复由 [S-11](../../specs/S-11-recipe-assembly.md)维护。
+代码入口：[注册表](../../../../corsi/adapters/benchmark/registry.py)、[Benchmark 契约](../../../../corsi/contracts/benchmark.py)、[准备数据结构](../../../../corsi/substrate/preparation.py)。评估调度仍由 [S-05](../../specs/S-05-evaluation-engine.md)维护；Recipe 初始化与恢复由 [S-11](../../specs/S-11-recipe-assembly.md)维护。
 
 ## 2. 两种接入入口
 
@@ -102,7 +104,7 @@ sequenceDiagram
     F->>F: 按指标声明汇总并保存正式报告
 ```
 
-这里的两个准备步骤可能分属不同运行阶段；完整运行的提交和恢复顺序由框架保证。已发布输入和已完成结果的复用不能通过重新读取用户原始文件来替代。相关调用链见[实验规划](../../../../src/corsi/run/experiment.py)、[实验执行](../../../../src/corsi/run/experiment_run.py)、[HotpotQA 准备与评分](../../../../adapters/benchmarks/hotpotqa/benchmark.py)和[受管评估](../../../../src/corsi/kernel/evaluation/managed.py)。
+这里的两个准备步骤可能分属不同运行阶段；完整运行的提交和恢复顺序由框架保证。已发布输入和已完成结果的复用不能通过重新读取用户原始文件来替代。相关调用链见[实验规划](../../../../corsi/application/experiment.py)、[实验执行](../../../../corsi/application/experiment_run.py)、[HotpotQA 准备与评分](../../../../corsi/adapters/benchmark/hotpotqa/benchmark.py)和[受管评估](../../../../corsi/kernel/evaluation/managed.py)。
 
 ## 5. 失败与边界
 
@@ -112,13 +114,18 @@ Benchmark 声明指标单位、方向、聚合方式与失败分，评估层按�
 
 ## SWE-bench 工作区与双轨迹
 
-SWE-bench 数据模块读取固定数据修订，或按配置文件解析本地清单路径并核对摘要。研究配方在 `experiments/swebench/` 维护实例名单和切分。Benchmark 准备基础提交归档，在准备结果中声明 Git 工作区和 Git 补丁输出，并把每题的归档回执交给 `Task.execution_input`。Broker 只读挂载归档，Task 底座准备私有 checkout 并把工作目录交给所选 Harness。Target 将生成的补丁作为命名执行工件发布。Benchmark 读取该工件及私有评分材料，执行官方测量。官方 Python 评分入口限制依赖下载的连接和读取时长，使准备失败可在评估预算内重试并复用原补丁。
+SWE-bench 数据模块读取固定数据修订，或按配置文件解析本地清单路径并核对摘要。研究配方在 `examples/swebench/` 维护实例名单和切分。Benchmark 准备基础提交归档，在准备结果中声明 Git 工作区和 Git 补丁输出，并把每题的归档回执交给 `Task.execution_input`。Broker 只读挂载归档，Task 底座准备私有 checkout 并把工作目录交给所选 Harness。Target 将生成的补丁作为命名执行工件发布。Benchmark 读取该工件及私有评分材料，执行官方测量。离线策略按本次运行传入受管子进程，评分适配器将该策略传给官方评分进程。官方 Python 评分入口限制依赖下载的连接和读取时长，使准备失败可在评估预算内重试并复用原补丁。
 
 官方评分器为每个补丁建立独立工作目录。依赖请求遇到临时 HTTP 失败时停止当前准备，避免漏装嵌套依赖。适配器结合依赖准备堆栈和实例日志判断能否重试，限定在已确认尚未启动实例的依赖获取失败，沿用该补丁和评分时限。
 
-实验入口先准备 DSH Train 参考，再将同题已评分轨迹冻结到父运行的 Diagnose。Validation 和 Test 保持独立。固定 Harness 可编辑提示词与 Skill，源码 AHE 配方可选择声明的 Python 子树。对照组沿用相同题目、初始资源和运行预算。[SWE-bench 规约](../../specs/S-38-swebench.md)
+新实验生成数据清单时，使用固定版本的官方环境脚本生成器预先读取所选题目的评分依赖。它沿用官方的环境提交、候选路径顺序和 requirements 引入规则。可信工作区存储按固定 URL 保存并校验小文件响应，同一依赖可由多道题共享。已有的合法 checkout 可提供文件及文件不存在的证据。评分读取同一份缓存，`--offline` 阻止这类文件请求回退到外网。Docker 镜像和镜像内软件包的准备仍由官方评分器负责。
 
-源码 AHE 将完整诊断证据留在归档，逐题调试消费带原始轨迹的任务证据。Diagnose 为编辑器投影紧凑的逐题分数、补丁摘要与摘录以及有界动作序列。对照组投影已评分的 JiuwenSwarm 执行，双轨迹组投影同题各侧的行为。投影预留结构化诊断封装所需空间，再使用余额交付调试报告和归因上下文，使 Optimize 能按原始索引定位动作。
+实验入口先准备 DSH Train 参考，再将同题已评分轨迹冻结到父运行的 Diagnose。Validation 和 Test 保持独立。组件演进可编辑已声明的提示词与 Skill。源码 AHE 的实验配方还将声明的 Python 子树加入编辑范围。对照组沿用相同题目、初始资源和运行预算。[SWE-bench 规约](../../specs/S-38-swebench.md)
+
+源码 AHE 将完整诊断证据留在归档，逐题调试读取带原始轨迹的任务证据。Diagnose 为编辑器提供逐题分数、补丁摘要与摘录及有界动作序列。双轨迹组件和源码 AHE 共用同题配对证据，裁剪时成组保留可关联的调用和回执。双轨迹 AHE 优先为逐题诊断选中的样本保留更多动作细节。Optimize 根据原始索引定位动作，调试报告和归因上下文使用同一证据预算。
+
+
+双轨迹源码 AHE 还按 DSH 的发行提交冻结参考文件。控制端从 Git 提交中取源码并保留来源和摘要，再用 DSH 已评分执行的发行记录校验匹配关系。Optimize 单独读取归档参考。Benchmark、JiuwenSwarm 候选快照和 Target 构建沿用各自的输入。
 
 ## 6. 契约与历史依据
 
@@ -140,21 +147,22 @@ SWE-bench 数据模块读取固定数据修订，或按配置文件解析本地�
 
 JSONL 只按 LF/CRLF 分行，题面中的 U+2028 等字符属于字符串；准备输入与恢复产物必须使用一致边界。数据集名称相同不证明成员、顺序或评分协议相同，退役的 FlashRSI 固定题池不能自动替换为另一份本地题集。旧绑定按创建运行的版本恢复，报告可读不等于当前版本可继续执行；更换数据或评分需新配置、新运行。当前本地来源及兼容保证见 [S-29](../../specs/S-29-local-qa-inputs.md)。
 
-## AppWorld 交互环境
+## 交互式环境契约（interactive_env / env_artifacts）
 
-`appworld` 同时提供 Benchmark 注册与专用 Harness，使用 LiteAgent 的候选资源和受管模型调用。
-Experiment 从本地官方 Train/dev/Test 题池按种子选择任务，生成文件级摘要清单。
-Benchmark 准备阶段把共享资源和单题数据库保存为公开执行包，把隐藏判分文件保存为私有评分包；公开任务还包含题面、supervisor 和任务时间。执行条件仅引用公开资源，评分条件绑定两类包的摘要。
+有状态交互式 Benchmark（`appworld`、`alfworld`）与执行 Harness 通过 `corsi/contracts/environment.py`（`InteractiveEnvironment`、`EnvironmentHandle`、`ToolCallEndpoint`）解耦，不再注册专属 Harness 或 `Target` 子类：
 
-专用 Target 将本次任务的包交给独立受管环境进程。Agent 通过受限代码工具多轮交互，不能初始化、评分或关闭环境。
-环境不加载隐藏判分文件。可信 Target 导出数据库状态，发布绑定 snapshot/task/content/repetition 和评分条件的描述及具名工件。
-正常交互结束但没有最终文字仍导出状态；最终文字不参与 AppWorld 判分。模型调用、工具设施或清理失败仍按真实错误处理。
-Benchmark 核对工件身份与摘要，在独立受管进程中恢复公开输入、私有评分包和数据库状态，调用固定发行版的官方评分器；正常未完成目标记零分，缺失、矛盾或被篡改的证据作为设施失败。
-恢复读取已归档环境包和结果，不重新抽题或依赖原始下载目录。
+- `execution.workspace`：`{"kind": "interactive_env", "provider": "<module>:<Class>", "config": {...}}`
+- `execution.result`：`{"kind": "env_artifacts", "artifact_name": "<name>"}`
+- `Task.execution_input`：`{"environment": {...}}`
 
-每次执行创建自己的临时根、缓存、环回端口和进程；超时及取消沿用受管进程结束证明。
-当前仅提供 Linux/WSL 宿主路径，工具桥、运行时和评分通道固定，开放 prompt 与 skill 资源。
-数据准备、参数和验证边界从[支持清单](../../../../docs/zh/reference/supported-components.md)中的 AppWorld 入口查阅。
+环境子进程仅暴露 loopback HTTP `/call`（`execute_token`）与 `/finish`（`control_token`）两个通道；Agent 只通过桥接获得 `/call` 与工具 schema，无法触及控制口或私有评分数据。宿主 `LocalTarget` 托管 `from_execution -> start -> arun_task -> finish -> close` 生命周期，将 `execute_token` 纳入脱敏集合，并通过 `result_artifacts[artifact_name]` 发布环境产物（不发布 `answer`）；`ExecutionUncertain` 始终优先传播，阻止删除清理未确认的临时目录。
+
+`appworld` 与 `alfworld` 均已迁移到该协议并配合 `backend: liteagent`、`resources: resources` 使用：
+
+- **AppWorld**：环境实现位于 `corsi/adapters/benchmark/appworld/environment.py`（`AppWorldEnvironment`），子进程 `session.py` 提供 `/call`、`/execute` 与 `/finish`。Experiment 负责从本地题池按种子选择任务，Benchmark 将共享资源与单题数据库保存为公开执行包、隐藏测试保存为私有评分包；`grade()` 直接读取 `result_artifacts["appworld_state"]` 并核验身份后在独立进程中评分。
+- **ALFWorld**：模拟器 `simulator.py`、子进程管理 `process.py` 与环境实现 `environment.py`（`ALFWorldEnvironment`）均位于 `corsi/adapters/benchmark/alfworld/`，不再反向依赖 `corsi.harness`。`grade()` 直接通过 `read_execution_artifact()` 读取 `alfworld_episode` 产物判分。
+
+数据准备、参数和验证边界从[支持清单](../../../../docs/zh/reference/supported-components.md)查阅。
 
 ## 来源与署名
 
@@ -165,3 +173,9 @@ Benchmark 核对工件身份与摘要，在独立受管进程中恢复公开输�
 | `D-20261109-0949-corsi-qa-benchmarks` | longyongliu | longyongliu@huawei.com |
 | `B_20261126_1821_qa_jsonl_record_boundaries` | zhangzhongteng | zhangzhongteng1@huawei.com |
 | `F_20261126_1815_benchmark_dataset_layout` | zhangzhongteng | zhangzhongteng1@huawei.com |
+
+## 配置型公共裁判
+
+已有原生评分器继续直接接入；无原生检查的任务可使用configured Benchmark，冻结任务标准和证据选择后组合规则、LLM/VLM检查。论文复用common/judge中的调用与比较机制，领域量表保留在paper。详细协议见[S-39](../../specs/S-39-configured-judge.md)，实施选择与验证边界见[N-20261208-general-judge](../../notes/N-20261208-general-judge.md)。
+
+函数级代码原生评估的接入契约见[HumanEval+ S-40](../../specs/S-40-humanevalplus-judge.md)；不改变评估引擎与版本提交职责。

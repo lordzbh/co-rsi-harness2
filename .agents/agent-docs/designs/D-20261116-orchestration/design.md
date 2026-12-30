@@ -7,16 +7,17 @@ id: D-20261116-orchestration
 modules:
 - orchestration
 files:
-- src/corsi/orchestration/runtime.py
-- src/corsi/orchestration/search.py
-- src/corsi/orchestration/operators.py
-- library/common/orchestrators/default.py
-- library/common/orchestrators/composite.py
-- library/common/orchestrators/tree_exploration.py
-- library/algorithms/gepa/orchestrator.py
-- library/algorithms/skillopt/orchestrator.py
-- library/algorithms/skillopt/config.py
-- library/algorithms/opro/orchestrator.py
+- corsi/orchestration/runtime.py
+- corsi/kernel/scheduling/stream.py
+- corsi/orchestration/primitives.py
+- corsi/orchestration/lifecycle.py
+- corsi/orchestration/orchestrator/default.py
+- corsi/orchestration/orchestrator/composite.py
+- corsi/orchestration/orchestrator/tree_exploration.py
+- corsi/algorithm/gepa/orchestrator.py
+- corsi/algorithm/skillopt/orchestrator.py
+- corsi/algorithm/skillopt/config.py
+- corsi/algorithm/opro/orchestrator.py
 sources:
 - id: D-20261116-1028-evolution-orchestrator
   author: zhangzhongteng
@@ -68,13 +69,14 @@ Orchestrator 安排演进步骤，Operator 执行阶段策略，框架通过受�
 
 ```text
 .
-├── src/corsi/orchestration/runtime.py
-├── src/corsi/orchestration/search.py
-├── src/corsi/orchestration/operators.py
-├── library/common/orchestrators/default.py
-├── library/common/orchestrators/tree_exploration.py
-├── library/algorithms/gepa/orchestrator.py
-└── library/algorithms/opro/orchestrator.py
+├── corsi/orchestration/runtime.py
+├── corsi/kernel/scheduling/stream.py
+├── corsi/orchestration/primitives.py
+├── corsi/orchestration/lifecycle.py
+├── corsi/orchestration/orchestrator/default.py
+├── corsi/orchestration/orchestrator/tree_exploration.py
+├── corsi/algorithm/gepa/orchestrator.py
+└── corsi/algorithm/opro/orchestrator.py
 ```
 
 ## 六阶段、注册与证据交接
@@ -88,13 +90,17 @@ Orchestrator 安排演进步骤，Operator 执行阶段策略，框架通过受�
 | Filter | 产出结构、重复或同批探测裁决，编排决定是否安排正式评估。 |
 | Gate | 消费父子可比报告并作裁决，内核记录最终尝试和接受事实。 |
 
-Recipe 指定算法入口与阶段绑定。Registry 按阶段解释短名，也接受显式模块与类。实际绑定参与冻结。替换策略可改变尝试路径与成本，Scope、计量、结束确认和提交继续由框架提供。 [配方](../../../../src/corsi/orchestration/recipe.py) · [注册](../../../../src/corsi/kernel/registry.py) · [默认策略](../../specs/S-08-basic-operators.md) · [注册契约](../../specs/S-01-operator-contracts.md#8-算子注册与查询)
+Recipe 指定算法入口与阶段绑定。Registry 按阶段解释短名，也接受显式模块与类。实际绑定参与冻结。替换策略可改变尝试路径与成本，Scope、计量、结束确认和提交继续由框架提供。 [配方](../../../../corsi/orchestration/recipe.py) · [注册](../../../../corsi/orchestration/registry.py) · [默认策略](../../specs/S-08-basic-operators.md) · [注册契约](../../specs/S-01-operator-contracts.md#8-算子注册与查询)
 
 默认策略以同一 Gate 主指标选择父本和比较候选，语法 Filter 先拦截结构错误，再支付正式评估成本。训练采样由 Rollout 声明，按案例可选全量、轮内批次或 EpochBatchSampler。文本 patch、Native Worker、Agentic 或连续会话是 Optimize 的不同实现，均通过同一候选工作区交付。
 
-以 SearchQA 默认演进为例，Select 取得父本，Rollout 选择 Train 批次，Diagnose 据反馈定位问题，Optimize 编辑小范围文件。Filter 通过后编排请求 Gate 报告。某题判分重试读取原 Target 输出；进程随后中断时，编排以原 key 重进，用已提交的候选、筛选结果及评估继续，Gate 决策由框架保存后候选进入可选集合。 [案例配方](../../../../examples/searchqa_harness/searchqa.yaml) · [默认编排](../../../../library/common/orchestrators/default.py) · [评估](../D-20261105-evaluation/design.md) · [恢复](../D-20261105-kernel-runtime/design.md)
+以 SearchQA 默认演进为例，Select 取得父本，Rollout 选择 Train 批次，Diagnose 据反馈定位问题，Optimize 编辑小范围文件。Filter 通过后编排请求 Gate 报告。某题判分重试读取原 Target 输出；进程随后中断时，编排以原 key 重进，用已提交的候选、筛选结果及评估继续，Gate 决策由框架保存后候选进入可选集合。 [案例配方](../../../../examples/searchqa/recipe.yaml) · [默认编排](../../../../corsi/orchestration/orchestrator/default.py) · [评估](../D-20261105-evaluation/design.md) · [恢复](../D-20261105-kernel-runtime/design.md)
 
 ### 按完成交付的搜索
+
+平台执行策略可以将生成阶段与候选 Validation/Gate 重叠，`corsi/orchestration/orchestrator/pipeline.py` 仅保留旧配置兼容入口。平台按单候选维护正式阶段、Scope 和裁决；接纳任务时冻结已验证且已晋升的父本池。接纳输入、完成选择和后继状态持久化，恢复复用标准调用身份。生成与测评有独立上限，补位边界可设为交付或终态，交付额度通过在途预留避免超发，达标后排空队列。终态回执与 ready 文件由 runtime 投影，消费者按运行和尝试去重。运行固定组件修订，不在重叠任务间应用 hotfix，也不生成轮末检查点。字段见 [平台独立并行调度](../../specs/S-21-orchestration.md#平台独立并行调度)，旧入口见 [异步候选流水线](../../specs/S-21-orchestration.md#异步候选流水线)。
+
+已有公开演进树继续维护谱系。流水线持久状态额外保存已声明方向和改动文件，以便在恢复后重建实时轻量索引；runtime 原子发布同内容的平台副本和公共只读副本。Diagnose/Optimize 的冻结输入只携带稳定索引位置，Agent 可反复读取最新的在途/已结束状态。索引不发布代码正文或私有评估结果，不授予新父本资格，也不宣称阻止尚未声明方向的并发任务提出相似方案。受管 Agent 提示要求报告以 `Direction:` 开头并重读索引，方案语义仍由 Agent 判断。
 
 `runtime.search` 以算法指定的名称打开决策流。根请求、完成交付和编号决策保存在现有运行 Journal 中。交付记录引用执行或评测已经提交的结果，按调度器观察到的顺序保存逻辑键。算法在收到完成集合后计算新状态，可以用决策序号下的稳定子键调用既有受管算子。
 
@@ -116,7 +122,7 @@ Recipe 指定算法入口与阶段绑定。Registry 按阶段解释短名，也�
 | OPRO | 通用原生入口选择 Batch，按候选数组织提案，历史优质指令作为提案依据。历史研究另有共享父本、Train 历史最优和同分保留较早版本的规则，配方应明确所用流程。 |
 | AHE | 从 current 的 Train 证据诊断，编辑器可提交修改预测，归因 Gate 用父子报告解释逐题变化。现有通用流程交付正常结束时的 current；历史研究提出对保留版本作 selection-dev 最终选优。 |
 
-[方法装配](../../../../src/corsi/run/native_methods.py) · [方法实现](../../../../library/README.md) · [研究条件](../../../../docs/research/harness-method-comparison/README.md)
+[方法装配](../../../../corsi/application/native_methods.py) · [方法实现](../../../../corsi/orchestration/README.md) · [SearchQA 方法变体](../../../../examples/searchqa/README.md#对比条件与预算参考)
 
 ## GEPA、ACE 与 AHE 的方法设计
 
@@ -133,6 +139,8 @@ Recipe 指定算法入口与阶段绑定。Registry 按阶段解释短名，也�
 启用 Validation 选版时，AHE 编排器保留 Train 的激活链，在搜索正常结束后通过受管评估比较初始版本与保留候选，再提交晋升。稳定的候选评估键与选版记录用于恢复，最终 Test 消费晋升后选中的版本。
 
 选版提交前，已提交但不完整的候选 Validation 可通过内核显式接续。内核先验证旧执行已经退出并完成清理，再持久化同一逻辑评估到新评估 ID 的绑定。评估器仅执行未评分项，接续报告携带实际评估 ID 和来源记录。AHE 重用原搜索历史及其余已完成的报告，并按既有可比条件与选版规则消费接续结果。 [评估身份与接续](../../specs/S-05-evaluation-engine.md#21-评估身份与可比条件) · [运行恢复入口](../../specs/S-07-kernel-runtime.md#47-尝试终态运行停止与审计)
+
+SWE-bench 的 AHE 与默认双轨迹源码流程共用受管 JiuwenSwarm 工作区编辑器。编辑器按 Scope 暂存候选改动，提供可选的只读 DSH 源码参考，核对清单引用的文件曾经读取，并把读取记录归档。清单语义校验在工作区轮次内进行。校验失败时，编辑器将原因和原暂存区交给剩余轮次。编辑器通过通用的无改动原因工件向默认编排交付终态文案，算法自己的拒绝详情留给后续诊断。默认流程消费组件诊断，使用每轮父子 Validation 决定准入。AHE 使用其 Train 归因计划和最终选版。 [双轨迹证据](../../specs/S-38-swebench.md#双轨迹证据)
 
 ## 通用产物的单体与群体编排
 
@@ -154,11 +162,15 @@ Tetris 以角色排名和存活时间为比较指标，训练方向和比赛评�
 
 ## 搜索停止与最终审计
 
-方法搜索终态、正式选择和最终留出是不同事实。只有已完整评估并正式选中的版本才能进入最终审计；搜索次数或方法局部测量额度不能误作留出阶段的额度。独立最终评估仍受其执行时限及共享模型预算、取消条件约束，不能为完成报告重置已用预算。当前方法终态见 [S-21](../../specs/S-21-orchestration.md)，入口见 [S-12](../../specs/S-12-unified-cli.md)。
+方法搜索终态、正式选择和最终留出是不同事实。只有已完整评估并正式选中的版本才能进入最终审计；搜索次数或方法局部测量额度不能误作留出阶段的额度。Experiment 入口可按冻结配方在初始版本被选中时跳过自动 Test，并保留搜索和选版终态。独立最终评估仍受其执行时限及共享模型预算、取消条件约束，不能为完成报告重置已用预算。当前方法终态见 [S-21](../../specs/S-21-orchestration.md)，入口见 [S-12](../../specs/S-12-unified-cli.md)。
 
 已提交的不完整 Test 通过显式审计接续补评。内核按已选版本核对来源与新评估身份，评估层核对冻结条件和原有评分证据，并在新评估下补齐未评分项。优化终态、原审计和接续审计各自有可追溯记录。接续契约见 [S-05](../../specs/S-05-evaluation-engine.md) 与 [S-07](../../specs/S-07-kernel-runtime.md)。
 
 默认串行编排可显式接续活动轮次中已结束但覆盖不完整的 Train。内核为原逻辑评估持久化新的执行身份，原采样计划和 Rollout 调用身份继续作为阶段输入与终态的依据。评估层复用原有评分并补齐缺题。编排读取接续后的完整 Train，再执行当轮 Diagnose。源评估、接续评估、旧失败用量和新调用均可独立核验。
+
+## 轮末检查点
+
+编排器在裁决完成后调用 `commit_round`，恢复时调用 `import_round`。清单、训练步日志、会话现场和模型引用的读写见[检查点设计](../D-20261210-checkpoint/design.md)。
 
 ## 来源与署名
 
@@ -184,3 +196,9 @@ Tetris 以角色排名和存活时间为比较指标，训练方向和比赛评�
 ## Composite 的阶段交接
 
 Composite 为每次阶段调用创建 ScopedRuntime。阶段策略继续使用通用算子和评估接口，ScopedRuntime 负责限定可见文件和算子角色，并为调用键加上阶段实例标识。Composite 在阶段结束时选定交接快照，并把可用的 Train 诊断交给下一阶段。内核管理候选提交和恢复。
+
+## 平台执行策略与工作区共享
+
+业务编排负责阶段依赖和搜索规则，平台 `corsi/orchestration/execution.py` 负责独立任务的座位、补位、积压与排空。第一版从普通 default 流程接入，不拆除联合诊断或算法内部屏障。旧 pipeline 只保留兼容入口与原状态键，没有 execution 的运行保持原行为。
+
+参考资料在规范化时冻结为身份中的字节，分支产物由成功阶段归档，平台接纳到持久状态。下一阶段得到固定只读视图，临时副本可按持久清单重建。Agent staging 内的隔离 outbox 不进入候选；采用共享代码须显式导入再验证。实时演进摘要保持动态。字段见 [平台独立并行调度](../../specs/S-21-orchestration.md#平台独立并行调度)。

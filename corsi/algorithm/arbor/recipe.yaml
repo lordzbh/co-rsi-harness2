@@ -1,0 +1,54 @@
+# Merge into a complete Recipe with Train/Validation, a Worker, and multi-component Harness/artifact Scope.
+# Editable scope: explicit scope.modules (prompt/skill/tool/code/config; subtrees allowed).
+# Editing paths outside prompts/ and skills/ requires trusted_model_gateway: true.
+scope_limit:
+  editable: any
+  readonly: any
+orchestrator:
+  use: arbor
+  config:
+    max_cycles: 20
+    max_tree_depth: 2
+    branching_factor: 3
+    max_workers: 1
+    merge_threshold: 0.05
+    merge_threshold_mode: absolute
+    skills_enabled: true
+    enable_insight_propagation: true
+    flat_tree_mode: false
+    max_retries: 3
+    smoke_eval_size: 0
+    smoke_min_non_empty: 1
+    coordinator_max_attempts: 3
+    convergence_enabled: true
+    convergence_min_experiments: 4
+    convergence_window_size: 5
+    convergence_improvement_threshold: 0.001
+    convergence_parent_exhaustion_count: 3
+    convergence_warn_after: 3
+    convergence_force_after: 5
+    convergence_stop_after: 8
+    max_evidence_chars: 24000
+    max_traces_per_candidate: 12
+    max_trace_chars: 3000
+  operators:
+    diagnose:
+      use: arbor_planner
+    distiller:
+      use: arbor_distiller
+    propagator:
+      use: arbor_propagator
+    decider:
+      use: arbor_decider
+    optimize:
+      use: direct_llm_patch
+      config:
+        objective: Improve reusable task solving via Arbor Hypothesis-Tree Refinement on Train evidence.
+    filter:
+      use: resource_guard
+      config:
+        required_entries: {}
+loop:
+  max_retries: 0
+  stage_timeout: 600
+  run_seed: 42

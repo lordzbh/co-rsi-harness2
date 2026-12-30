@@ -9,13 +9,13 @@ modules:
 - rsi-lab
 files:
 - plugins/rsi-lab/tools/rsi_lab_cli.cjs
-- apps/rsi_lab/tools/rsi_lab_api.py
+- corsi/lab/tools/rsi_lab_api.py
 - plugins/rsi-lab/tools/rsi_lab_run_tool.py
-- apps/rsi_lab/tools/rsi_lab_core.py
-- apps/rsi_lab/tools/rsi_lab_records.py
-- apps/rsi_lab/frontend/app.js
-- src/corsi/views/records.py
-- src/corsi/run/experiment_run.py
+- corsi/lab/tools/rsi_lab_core.py
+- corsi/lab/tools/rsi_lab_records.py
+- corsi/lab/static/app.js
+- corsi/report/records.py
+- corsi/application/experiment_run.py
 - tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py
 - tests/unit_tests/plugins/rsi_lab/test_external_run_control.py
 ---
@@ -60,6 +60,8 @@ Gateway 重启后通过作业记录重新发现执行。Docker 客户端采用�
 
 发现可接管的外部容器时，插件先核对容器原命令是否为受支持的框架运行命令，再重启该容器。两条路径都无法确定原入口时返回 `RESUME_ENTRY_UNKNOWN`，例如仅有卷或只读镜像，或原容器命令无法核实。
 
+原 Experiment 详情在发现恢复障碍时返回 recovery（code、message，已核实的评估故障还含 evaluation_id 和 stage），并关闭 resume_available。执行状态不明、退出证明不完整、已报告的身份冲突、已耗尽的运行预算或到期时限均须提示处理方式。共享设施失败须按本次错误指向的评估 ID 核对已提交报告及摘要，无法核实时提示检查归档。恢复接口在控制锁内重新检查，旧执行仍忙时沿用 RUN_BUSY，已识别的障碍返回 RESUME_BLOCKED。未识别的错误沿用原执行入口及框架校验。
+
 插件不修补业务结果或终止证明。是否复用、继续后处理或重派由 [运行恢复](S-07-kernel-runtime.md#72-停止与恢复) 裁定，冻结文件和摘要由 [公共装配](S-11-recipe-assembly.md#5-新建与恢复)维护。
 
 ## 4. 删除
@@ -84,6 +86,8 @@ Lab 自建作业按插件返回的删除范围处理容器、同步镜像、工�
 
 `POST /api/checkpoints` 提供 `list`、`preview` 和 `create`。插件解析运行名与目标工作区，将明确的历史点 ID 和 Recipe 覆盖交给框架。框架准备并发布新目录，由宿主 `corsi run --resume` 启动。启动分支沿用 Lab 的运行控制与框架运行锁。历史选择和导入清单与 CLI 共用实现。 [框架入口](S-12-unified-cli.md#历史分支入口)
 
+运行详情的 latest_checkpoint 仅展示当前运行 checkpoint_committed 事件中已提交的最高正整数轮次，包含 source_run_id、checkpoint_id 和 completed_round。该提示不能授权创建。缺少提示时按原接口列出历史点；同一对话框内可以复用已取回的列表。预览和创建均按选中身份重新核对正式归档。
+
 历史分支菜单按归档轮次组织候选和轮末。候选显示裁决状态及属于该快照的已完成 Train、Validation 评分。选择传递来源运行 ID 与候选节点、快照或轮末 ID。同轮多候选及跨轮复用同一快照时，各历史点均可单独选中。
 
 树探索轮末分支的详情摘要包含导入的已提交谱系。演化图以独立节点展示原有分支，新轮候选继续连接到实际父本。历史分支菜单使用同一正式归档读取继承点。
@@ -104,7 +108,7 @@ Lab 自建作业按插件返回的删除范围处理容器、同步镜像、工�
 
 ## 独立 HTTP 与工作区归属
 
-独立版 `apps/rsi_lab/server.py` 直接提供共享页面及 `/api/*`，调用与插件相同的业务路由。HTTP 成功响应为 200，业务失败为 400，JSON 保留 `success/code/error`；页面默认目录由 `/api/meta` 返回，附带 runtime 与 Agent 能力信息。默认只监听 `127.0.0.1`，拒绝跨站 Origin、非本机 Host、静态路径越界及请求切换绑定工作区。
+独立版 `corsi/lab/server.py` 直接提供共享页面及 `/api/*`，调用与插件相同的业务路由。HTTP 成功响应为 200，业务失败为 400，JSON 保留 `success/code/error`；页面默认目录由 `/api/meta` 返回，附带 runtime 与 Agent 能力信息。默认只监听 `127.0.0.1`，拒绝跨站 Origin、非本机 Host、静态路径越界及请求切换绑定工作区。
 
 归档、jobs 与镜像继续使用所选平台的原位置和格式。请求访问工作区前取得 `.rsi_lab/service.lock` 的 OS 进程锁，进程退出释放；第二个服务返回 `WORKSPACE_BUSY`。旧版 Gateway 不持锁，用户切换前必须停止旧版；不通过复制旧 jobs 启动两个写入服务。Agent 服务使用独立租约，允许在同一工作区独立存活。
 

@@ -7,12 +7,13 @@ id: S-12-unified-cli
 modules:
 - run-entry
 files:
-- src/corsi/cli.py
-- src/corsi/run/command.py
-- src/corsi/run/experiment_run.py
-- src/corsi/views/publication.py
-- src/corsi/views/catalog.py
-- src/corsi/views/comparison.py
+- corsi/cli/main.py
+- corsi/application/command.py
+- corsi/application/recipe/loader.py
+- corsi/application/experiment_run.py
+- corsi/report/publication.py
+- corsi/report/catalog.py
+- corsi/report/comparison.py
 - tests/system_tests/run/experiments/test_experiment_output.py
 - tests/system_tests/cli/test_cli.py
 ---
@@ -44,19 +45,26 @@ Recipe 是声明配置；运行目录中的正式事实保存准备结果、演�
 
 ### 3.1 初始化
 
-`prepare --recipe PATH --output DIR` 校验配置并创建新运行，准备根快照和 Benchmark 任务，保存结果后退出，不执行演进或评测。非空目录不作为新运行使用。
+`prepare --config PATH --output DIR`（兼容别名 `--recipe PATH`）经统一配置入口识别 `target.kind: agent | workspace` 后校验配置并创建新运行，准备根快照和 Benchmark 任务，保存结果后退出，不执行演进或评测。非空目录不作为新运行使用。
 
 `prepare --resume --output DIR` 恢复已有初始化，仅完成准备；必要时可再次提供原 Recipe，框架核对一致性。首次身份尚未保存时，使用 `prepare --recipe PATH --resume --output DIR` 提供原 Recipe。Experiment 配置通过原目录恢复。截止时间从首次身份创建起计算，初始化后的等待时间计入运行时限。
 
 ### 3.2 演进
 
-`run --recipe PATH --output DIR` 创建并运行新 Recipe。
+`run --config PATH --output DIR`（兼容别名 `--recipe PATH`）创建并运行新的 Agent 或 Workspace 配置。
 
 `run --resume --output DIR` 使用保存的配置完成剩余准备并执行或恢复六步循环。已结束运行返回原结果；不存在可恢复身份时报告错误。并发占用同一运行的操作失败返回，不另起一次运行。
+
+
+
+
+
+
 
 ### 3.3 显式评估
 
 `evaluate --output DIR --snapshot ID --split train|val|test --evaluation-id ID` 评估指定的本运行已记录快照。Train、Validation 使用固定任务及条件；Test 仅在演进结束后评估最终可接受版本。评估遵守原运行预算与截止时间。
+
 
 评估 ID 为非空字符串，在运行内唯一标识评估请求；`baseline`、`test-audit` 和 `attempt-` 前缀由内核保留。相同 ID 与相同版本、划分、条件恢复或返回已存结果；不同请求复用同一 ID 时拒绝。新 ID 表示独立评估，原结果保留。显式评估与内核评估的 ID 冲突同样拒绝。
 
@@ -68,9 +76,9 @@ Recipe 是声明配置；运行目录中的正式事实保存准备结果、演�
 
 ### 3.5 doctor 与配置校验
 
-`corsi doctor [--recipe PATH | --experiment PATH] [--active] [--components] [--deep --image IMAGE] [--probe-model [--model-ref PATH]] [--strict] [--format text|json]`；模块入口行为一致。运行入口使用 `prepare`、`run`、`evaluate` 和 `report`，Agent 环境管理使用 `agent`。
+`corsi doctor [--config PATH | --recipe PATH | --experiment PATH] [--active] [--components] [--deep --image IMAGE] [--probe-model [--model-ref PATH]] [--strict] [--format text|json]`；模块入口行为一致。运行入口使用 `prepare`、`run`、`evaluate` 和 `report`，Agent 环境管理使用 `agent`。
 
---recipe 与 --experiment 互斥，分别输入 Recipe 或 Experiment YAML。无输入时执行主机诊断，配置相关检查为 skip；结果不能声称特定配置已可运行。默认 text，JSON stdout 为单个结果对象；检查结果结构和脱敏规则见 [S-20](S-20-doctor.md)。
+--config、--recipe 与 --experiment 互斥：`--config` 自动识别 Agent 与 Workspace 配置，`--recipe` 与 `--experiment` 保留为向后兼容别名。无输入时执行主机诊断，配置相关检查为 skip；结果不能声称特定配置已可运行。默认 text，JSON stdout 为单个结果对象；检查结果结构和脱敏规则见 [S-20](S-20-doctor.md)。
 
 默认诊断读取本地信息。配置需要本机 Broker 时，诊断还查询 Docker Engine 和已有服务的就绪情况。`--active` 执行最小范围自检。`--components` 执行自检、Recipe 组件校验和适用的只读环境检查。`--deep` 与 `--probe-model` 分别授权容器和模型探测。实际检查 ID 见 [S-20 §4](S-20-doctor.md#4-主动检查与启动交接)。
 
@@ -94,7 +102,7 @@ Experiment 在内存中生成派生 Recipe，通过校验后才冻结 YAML、创
 
 `agent check --backend liteagent|jiuwenswarm [--environment DIR]` 无模型检查主环境、平台和后端依赖；ready=false 返回 1。主依赖以随包的 A 项目声明为准。检查不等于模型服务认证。
 
-`agent setup --directory DIR [--source-cache DIR] [--offline]` 仅安装可选 JiuwenSwarm，限定 Linux x86_64 / Python 3.12；固定哈希依赖与六个上游源码提交。专用目录具有定义摘要、非阻塞安装锁和最终检查通过后的 backend.json。非受管目录拒绝，相同定义复用时重新核验，不重新安装；改变定义使用新目录。超时、取消、输出上限与进程清理沿用 ProcessRun。
+`agent setup --directory DIR [--source-cache DIR] [--offline]` 仅安装可选 JiuwenSwarm，限定 Linux x86_64 / Python 3.12；固定哈希依赖与六个上游源码提交。缓存优先按锁定清单 `path` 的末级目录选取组件仓库，缺少该目录时使用按上游仓库命名的镜像。每个选中的仓库须包含对应的锁定提交。专用目录具有定义摘要、非阻塞安装锁和最终检查通过后的 backend.json。非受管目录拒绝，相同定义复用时重新核验，不重新安装；改变定义使用新目录。超时、取消、输出上限与进程清理沿用 ProcessRun。
 
 `agent prepare` 已退役；固定数据与 harness 的正式准备统一使用 `prepare --config FILE --output DIR`。合成 smoke 准备仅作为内部测试 fixture，不提供另一个 CLI 入口。
 
@@ -104,7 +112,7 @@ Agent 检查与配置解析可在 Windows 导入 CLI，正式 prepare/run/evalua
 
 `agent plan --config FILE` 解析 Experiment YAML，默认显示实验、Benchmark、各角色的 Harness、执行方式、镜像、有效操作预算和编排概要。显式 `--format json` 返回展开的 `config`、语义 `sha256`、每份来源 YAML 的字节 SHA 和 `model_calls=0`。计划只读取配置和声明资源。执行就绪状态由 `doctor` 检查。
 
-`agent plan --config`、`doctor --experiment` 及新实验的 `prepare`、`run`、`evaluate` 的 `--config` 接受文件路径或 `builtin:<benchmark>/<profile>.yaml`。用户 YAML 和源码示例使用相同路径规则。`run --resume --output DIR` 从固定配置与原归档确定执行方式。新运行记下基线或演进模式，旧冻结评估从已有归档识别模式。已安装的 CLI 从 wheel 读取内置 profile，单文件规则由 [S-11](S-11-recipe-assembly.md) 定义。
+`plan --config`、`doctor --config` 及新实验的 `prepare`、`run`、`evaluate` 的 `--config` 接受文件路径（包括 `examples/<case>/recipe.yaml`、`corsi example fetch <case>` 下载到本地目录的配置或 `corsi init` 生成的空白项目 `recipe.yaml`）。`run --resume --output DIR` 从固定配置与原归档确定执行方式。新运行记下基线或演进模式，旧冻结评估从已有归档识别模式。已安装的 CLI 从包内注册表读取可用 Benchmark 与算法预设，单文件规则由 [S-11](S-11-recipe-assembly.md) 定义。
 
 输入可以是完整 V1 或 V2 组合。V1 可直接声明 `mode`，V2 将 `mode` 和所选方法一起保存为组合身份。新运行在创建输出目录前校验模式与动作。恢复读取冻结配置或 V2 选择，沿用原运行模式。字段约束见 [S-11 §3.9](S-11-recipe-assembly.md#37-experiment-配置与编译)。
 
@@ -148,7 +156,7 @@ Experiment schema、默认值和 benchmark/options 校验由 [S-11 §3.7](S-11-r
 
 `agent plan` 只解析源运行路径，不读取源运行。`prepare --config` 核验源运行完成状态与所选快照，并将迁移资源固定到目标初始快照；恢复不再读取外部源运行。
 
-冻结迁移使用 `evaluate --config`，只评估目标 Test，不执行目标 Validation、Train 或候选阶段。迁移成绩与目标独立优化成绩分别报告。`transfer_from`、`transfer_resources` 的校验、复制边界及正式 YAML 路径见 [S-11 §3.7.5](S-11-recipe-assembly.md#375-冻结资源迁移配置)。
+冻结迁移使用 `evaluate --config`，只评估目标 Test，不执行目标 Validation、Train 或候选阶段。迁移成绩与目标独立优化成绩分别报告。`transfer.from`、`transfer.resources` 的校验、复制边界及正式 YAML 路径见 [S-11 §3.7.5](S-11-recipe-assembly.md#375-冻结资源迁移配置)。
 
 ### 3.11 Experiment 报告与比较
 
@@ -191,6 +199,7 @@ Experiment schema、默认值和 benchmark/options 校验由 [S-11 §3.7](S-11-r
 ## 历史分支入口
 
 `corsi checkpoint list` 读取候选与轮末目录，`preview` 返回导入计划，`create` 发布新运行目录。用户用 `corsi run --resume` 从新目录读取新运行的有效 Recipe。Lab 的历史分支请求共用选择、预览和导入逻辑。 [CLI 操作](../../../docs/zh/reference/cli.md) · [编排契约](S-21-orchestration.md#15-轮末状态与分支导入)
+
 
 ## 运行进度
 

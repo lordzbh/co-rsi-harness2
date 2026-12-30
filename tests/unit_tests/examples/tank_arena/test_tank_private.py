@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from library.common.operators.optimize.private_artifact import PrivateView
+from corsi.orchestration.operator.optimize.private_artifact import PrivateView
 from tests.support.paths import PROJECT
 
 
@@ -19,11 +19,12 @@ class Candidate:
 
 
 def test_production_recipe_and_plugin_declare_private_roles():
-    from adapters.benchmarks.games.tank.benchmark import Benchmark
-    from adapters.targets.games.tank import ROLES, Target
+    from corsi.adapters.benchmark.games.tank.benchmark import Benchmark
+    from corsi.adapters.target.games.tank import ROLES, Target
+    from corsi.application.catalog import load_catalog
 
     case = PROJECT / "examples/tank_arena"
-    catalog = json.loads((PROJECT / "config/official_cases.json").read_text())
+    catalog = load_catalog()
     assert catalog["artifacts"]["tank_arena"] == "examples/tank_arena/rsi-lab-artifact.yaml"
     recipe = yaml.safe_load((case / "recipe.yaml").read_text())
     assert recipe["orchestrator"]["use"] == "artifact_group"
@@ -53,20 +54,30 @@ def test_private_view_omits_opponents_and_preserves_supervisor_lineup():
     }
     view = PrivateView(Candidate(), files, dict(id="hunter", editable=["agents/hunter/**"]))
     assert set(view.list_paths()) == {"context/RULES.md", "agents/hunter/policy.js"}
-    for name in ("agents/collector/policy.js", "agents/collector/training.json"):
-        assert view.access(name) == "noaccess"
-        with pytest.raises(PermissionError):
-            view.read_bytes(name)
-        with pytest.raises(ValueError):
-            view.write_bytes(name, b"tampered")
     view.write_bytes("agents/hunter/weights.json", b"trained weights")
     assert files["agents/collector/policy.js"] == b"opponent secret"
     assert view.supervisor_files is files
 
 
+@pytest.mark.parametrize("name", ["agents/collector/policy.js", "agents/collector/training.json"])
+def test_private_view_denies_opponent_paths(name):
+    files = {
+        "context/RULES.md": b"public rules",
+        "agents/hunter/policy.js": b"my policy",
+        "agents/collector/policy.js": b"opponent secret",
+        "agents/collector/training.json": b"opponent trace",
+    }
+    view = PrivateView(Candidate(), files, dict(id="hunter", editable=["agents/hunter/**"]))
+    assert view.access(name) == "noaccess"
+    with pytest.raises(PermissionError):
+        view.read_bytes(name)
+    with pytest.raises(ValueError):
+        view.write_bytes(name, b"tampered")
+
+
 @pytest.mark.skipif(os.name != "posix", reason="Directory-capability mailbox requires Linux")
 def test_practice_service_holds_opponents_outside_player_workspace(tmp_path, monkeypatch):
-    from adapters.targets.games.tank import ROLES, PracticeService
+    from corsi.adapters.target.games.tank import ROLES, PracticeService
 
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     workspace.mkdir()
@@ -97,7 +108,7 @@ def test_practice_service_holds_opponents_outside_player_workspace(tmp_path, mon
     (service.mailbox / "bad.request.json").mkdir()
     service(None)
     assert not json.loads((service.mailbox / "bad.response.json").read_bytes())["complete"]
-    for request in (
+    for request in (  # test-lint: allow-loop (sends invalid requests sequentially over single mailbox)
         dict(command="cat /opponent/policy.js"),
         dict(source="function act(){return {}}", seed=101, seat=0, max_ticks=300),
     ):
@@ -108,8 +119,8 @@ def test_practice_service_holds_opponents_outside_player_workspace(tmp_path, mon
         service(None)
         assert not json.loads(response.read_text())["complete"]
 
-    from adapters.targets.games.practice import PracticeTool
-    from corsi.substrate.evaluation.evaluator import ExecutionUncertain
+    from corsi.adapters.target.games.practice import PracticeTool
+    from corsi.kernel.evaluation.evaluator import ExecutionUncertain
 
     def uncertain(*args, **kwargs):
         raise ExecutionUncertain("Practice process is still active")
@@ -127,7 +138,7 @@ def test_practice_service_holds_opponents_outside_player_workspace(tmp_path, mon
 def test_failed_worker_delivery_still_archives_own_source_and_log(tmp_path):
     import json
 
-    from library.common.operators.optimize.private_artifact import PrivateArtifactAgent
+    from corsi.orchestration.operator.optimize.private_artifact import PrivateArtifactAgent
 
     operator = PrivateArtifactAgent.__new__(PrivateArtifactAgent)
     operator.config = dict(max_product_bytes=1024)
@@ -154,7 +165,7 @@ def test_failed_worker_delivery_still_archives_own_source_and_log(tmp_path):
 def test_private_mailbox_cannot_be_redirected_to_another_role(tmp_path):
     import json
 
-    from adapters.targets.games.tank import ROLES, PracticeService
+    from corsi.adapters.target.games.tank import ROLES, PracticeService
 
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     workspace.mkdir()
@@ -190,7 +201,7 @@ def test_private_mailbox_cannot_be_redirected_to_another_role(tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux worker evidence isolation")
 def test_archiver_does_not_follow_agent_evidence_symlinks(tmp_path):
-    from library.common.operators.optimize.private_artifact import PrivateArtifactAgent
+    from corsi.orchestration.operator.optimize.private_artifact import PrivateArtifactAgent
 
     operator = PrivateArtifactAgent.__new__(PrivateArtifactAgent)
     operator.config = dict(max_product_bytes=1024)
@@ -215,7 +226,7 @@ def test_archiver_does_not_follow_agent_evidence_symlinks(tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux worker state writes")
 def test_privileged_state_write_replaces_symlink_without_touching_victim(tmp_path):
-    from corsi.adapters.workers.isolated.cli import write_state
+    from corsi.adapters.worker.isolated.cli import write_state
 
     state = tmp_path / "state"
     state.mkdir()
@@ -231,7 +242,7 @@ def test_privileged_state_write_replaces_symlink_without_touching_victim(tmp_pat
 
 @pytest.mark.parametrize("damaged", ["{", "null"])
 def test_damaged_private_history_does_not_block_next_worker(tmp_path, damaged):
-    from library.common.operators.optimize.private_artifact import PrivateArtifactAgent
+    from corsi.orchestration.operator.optimize.private_artifact import PrivateArtifactAgent
 
     agent = PrivateArtifactAgent.__new__(PrivateArtifactAgent)
     agent.role_history = tmp_path / "canonical"

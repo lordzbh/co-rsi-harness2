@@ -4,6 +4,7 @@
 import hashlib
 import json
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
@@ -11,14 +12,14 @@ import yaml
 from corsi.contracts.benchmark import f1, metric
 from corsi.contracts.models import FileState
 from corsi.kernel.state.journal import Journal
-from corsi.reports import catalog as catalog
-from corsi.reports import comparison as comparison
-from corsi.reports.publication import LAYOUT
+from corsi.report import catalog as catalog
+from corsi.report import comparison as comparison
+from corsi.report.publication import LAYOUT
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 
 
-def identity(run_id, **evaluation):
+def identity(run_id, *, target=None, **evaluation):
     return dict(
         run_id=run_id,
         implementations={},
@@ -27,6 +28,7 @@ def identity(run_id, **evaluation):
             orchestrator={},
             evaluation=evaluation,
             loop=dict(budget=dict(currency="USD", cost_basis="estimate")),
+            **({"target": target} if target is not None else {}),
         ),
     )
 
@@ -61,7 +63,11 @@ def commit_preparation(root, counts, *, change=None, elapsed=False):
     journal = Journal(archive)
     journal.put(
         "recipe:identity",
-        identity("unit", benchmark={"module": "missing_grader", "name": "Grader"}),
+        identity(
+            "unit",
+            target=yaml.safe_load((root / "input/recipe.yaml").read_text())["target"],
+            benchmark={"module": "missing_grader", "name": "Grader"},
+        ),
     )
     journal.put("recipe:root", dict(root_id=snapshot.snapshot_id))
     journal.put("recipe:prepared", {})
@@ -141,7 +147,7 @@ def config(tokens=16384, *, name="example", attempts=0, sealed_only=False):
     )
 
 
-def prepared(root, value, *, resources=None, change=None, elapsed=False, commit=True):
+def prepared(root, value, *, resources=None, change=None, elapsed=False, commit=True, transfer=None):
     (root / "reports").mkdir(parents=True)
     (root / "input/source").mkdir(parents=True)
     for path, content in (resources or {"prompts/system.md": b"initial"}).items():
@@ -152,14 +158,16 @@ def prepared(root, value, *, resources=None, change=None, elapsed=False, commit=
         target=dict(
             source="source",
             adapter=dict(
-                module="corsi.adapters.targets.harness.legacy",
-                name="SnapshotHarness",
+                module="corsi.adapters.target.local",
+                name="LocalTarget",
                 config=dict(value["agent"]["target"], backend="liteagent"),
             ),
         )
     )
     (root / "input/recipe.yaml").write_text(yaml.safe_dump(recipe), encoding="utf-8")
     metadata = dict(schema_version=1, layout=LAYOUT, experiment=dict(config=value))
+    if transfer is not None:
+        metadata["transfer"] = transfer
     (root / "reports/experiment.json").write_text(json.dumps(metadata), encoding="utf-8")
     if commit:
         commit_preparation(root, value["benchmark"]["config"]["counts"], change=change, elapsed=elapsed)
@@ -213,7 +221,6 @@ def transfer_fixture(tmp_path, monkeypatch):
     right = deepcopy(left)
     source = tmp_path / "source/run"
     resources = ["prompt", "skill", "config"]
-    right.update(transfer_from=str(source), transfer_resources=resources)
     initial_bytes = {
         "prompts/system.md": b"initial",
         "skills/example/SKILL.md": b"initial skill",
@@ -225,8 +232,13 @@ def transfer_fixture(tmp_path, monkeypatch):
         "agent.yaml": b"updated config",
     }
     baseline = prepared(tmp_path / "baseline", left, resources=initial_bytes)
-    candidate = prepared(tmp_path / "transfer", right, resources=selected_bytes)
-    from corsi.adapters.shared.harness_options import normalize_native
+    candidate = prepared(
+        tmp_path / "transfer",
+        right,
+        resources=selected_bytes,
+        transfer={"from": str(source), "resources": resources},
+    )
+    from corsi.harness.harness_options import normalize_native
 
     adapter = yaml.safe_load((candidate / "input/recipe.yaml").read_text())["target"]["adapter"]
     adapter["config"] = normalize_native(adapter["config"], candidate / "input")
@@ -245,12 +257,16 @@ def transfer_fixture(tmp_path, monkeypatch):
         target_adapter=adapter,
     )
     (candidate / "input/transfer-provenance.json").write_text(json.dumps(proof))
-    from corsi.run import resource_transfer
+    from corsi.application import resource_transfer
+    from corsi.report import transfer as report_transfer
 
+    monkeypatch.setattr(resource_transfer, "resolve_source_run", lambda path: Path(path).resolve())
     monkeypatch.setattr(resource_transfer, "selected_resources", lambda *_: (proof, selected, initial))
+    monkeypatch.setattr(report_transfer, "resolve_source_run", lambda path: Path(path).resolve())
+    monkeypatch.setattr(report_transfer, "selected_resources", lambda *_: (proof, selected, initial))
     monkeypatch.setattr(comparison, "snapshot", lambda *_: SimpleNamespace(files=selected))
     source_report = finished(0.5)
-    from corsi.substrate import reporting
+    from corsi.report import reporting
 
     read_report = reporting.read_report
     monkeypatch.setattr(

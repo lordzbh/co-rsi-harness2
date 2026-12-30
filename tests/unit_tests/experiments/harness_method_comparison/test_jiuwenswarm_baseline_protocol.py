@@ -6,11 +6,11 @@ import json
 import pytest
 import yaml
 
-from corsi.adapters.benchmarks.binding import resolve_reference
-from corsi.agents.components import rules
-from corsi.agents.registry import harness
-from corsi.run.experiment import load_experiment, plan_experiment
-from corsi.run.harness import prepare_profile
+from corsi.adapters.benchmark.binding import resolve_reference
+from corsi.application.experiment import load_experiment, plan_experiment
+from corsi.application.harness import prepare_profile
+from corsi.harness.components import rules
+from corsi.harness.registry import harness
 from tests.support.benchmark_sources import searchqa_source as searchqa_source_fixture
 from tests.unit_tests.run.experiment_configurations import entry, write_config, write_single_config
 
@@ -42,21 +42,20 @@ def test_baseline_keeps_the_approved_benchmark_protocol_and_explicit_transport(t
     elif name == "searchqa":
         expected["variant"] = "skillopt-hard-f1"
         expected["config"]["source"] = "skillopt2000"
-    assert config["benchmark"] == expected
-    assert config["loop"]["max_attempts"] == 0 and config["training"] is None
+    assert config["evaluation"]["benchmark"] == expected
+    assert config["loop"]["max_attempts"] == 0
     assert config["orchestrator"] == dict(use="evaluation", config={}, operators={})
-    agent = config["agent"]
-    assert agent["backend"] == "jiuwenswarm" and agent["resources"] == "resources"
-    assert agent["target"]["prompt_profile"] == "qa_skill_v1"
-    assert agent["components"] == DECLARATIONS
-    assert config["evolution"]["strategy"] == "component_rca"
+    target_cfg = config["target"]
+    assert target_cfg["backend"] == "jiuwenswarm" and target_cfg["resources"] == "resources"
+    assert target_cfg["runtime"]["prompt_profile"] == "qa_skill_v1"
+    assert target_cfg["components"] == DECLARATIONS
     assert [row["path"] for row in result["sources"]] == [str(path)]
-    target, worker = agent["target"], agent["worker"]
+    target, worker = target_cfg["runtime"], config["worker"]
     assert target["model_api"] == worker["model_api"] == "auto"
     assert target["model_env"] == "MODEL_NAME" and worker["model_env"] == "WORKER_MODEL_NAME"
     assert target["max_calls"] == 11 and worker["max_calls"] == 4
-    assert target["trusted_model_gateway"] and target["model_only_network"] and target["upstream_stream"]
-    assert target["container_image"] == "corsi-jiuwenswarm:latest"
+    assert target["trusted_model_gateway"] and target["upstream_stream"]
+    assert "container_image" not in target and "model_only_network" not in target
     assert worker["upstream_stream"]
     assert not {"container_image", "trusted_model_gateway", "model_only_network", "enable_file_tools"} & worker.keys()
 
@@ -69,7 +68,7 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
         mode="baseline",
         harness="jiuwenswarm",
         dataset="sampled",
-        overrides=dict(benchmark=dict(config=dict(counts=dict(train=1, val=1, test=1)))),
+        overrides=dict(evaluation=dict(benchmark=dict(config=dict(counts=dict(train=1, val=1, test=1))))),
     )
     config = load_experiment(config_path)["config"]
     native = dict(
@@ -78,21 +77,20 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
         python_executable=str(tmp_path / "native/venv/bin/python"),
     )
     # This checks preparation contracts; native environment/process acceptance is separate.
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.load_environment", lambda directory: native)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", lambda directory: native)
     checked = []
 
     def check(directory, **kwargs):
         checked.append(directory)
         return native
 
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.check_environment", check)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.check_environment", check)
     monkeypatch.setattr(data, "sources", lambda *args, **kwargs: raw)
 
     def unexpected_call(*args, **kwargs):
         raise AssertionError("Dataset/resource preparation must not execute a model")
 
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.runner.JiuwenSwarmAdapter.run_task", unexpected_call)
-    monkeypatch.setattr("adapters.workers.jiuwenswarm.JiuwenSwarmWorker.aask", unexpected_call)
+    monkeypatch.setattr("corsi.adapters.worker.jiuwenswarm.JiuwenSwarmWorker.aask", unexpected_call)
 
     destination = tmp_path / "prepared"
     plan = plan_experiment(config_path, destination)
@@ -102,14 +100,14 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
         backend="jiuwenswarm",
         source_dir=None,
         python_executable=None,
-        environment=config["agent"]["environment"],
+        environment=config["target"]["environment"],
         dataset_cache=raw.parent,
         offline=True,
         cancelled=lambda: False,
         profile=plan["profile"],
-        container_only=True,
+        container_only=False,
     )
-    assert not checked
+    assert checked == [config["target"]["environment"]]
     recipe = yaml.safe_load(path.read_text(encoding="utf-8"))
     expected = plan["recipe"]
     recipe["name"] = expected["name"]
@@ -122,10 +120,11 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
     assert recipe["target"]["adapter"]["name"] == "LocalTarget"
     assert recipe["worker"] is None
     binding = resolve_reference(recipe["evaluation"]["benchmark"])
-    assert binding["module"] == f"adapters.benchmarks.{name}.benchmark"
+    assert binding["module"] == f"corsi.adapters.benchmark.{name}.benchmark"
     assert binding["config"] == {"manifest": "dataset/manifest.json"}
     assert rules(yaml.safe_load((destination / "source/components.yaml").read_bytes())) == DECLARATIONS
-    assert (destination / "source/prompts/system.md").read_text(encoding="utf-8") == config["system_prompt"] + "\n"
+    prompt_text = config["target"]["system_prompt"] + "\n"
+    assert (destination / "source/prompts/system.md").read_text(encoding="utf-8") == prompt_text
     options = plan["profile"]["dataset_plan"]["options"]
     if name in ("aime", "searchqa"):
         manifest, files, _ = data.build(raw, **options)
@@ -137,20 +136,20 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
 
 
 def test_aime_baseline_prepares_original_fixed_data_without_models(aime_source, tmp_path, monkeypatch):
-    from adapters.benchmarks.aime import data as aime_data
+    from corsi.adapters.benchmark.aime import data as aime_data
 
     _prepare("aime", aime_source, aime_data, tmp_path, monkeypatch)
 
 
 def test_searchqa_baseline_prepares_original_context_without_models(searchqa_source, tmp_path, monkeypatch):
-    from adapters.benchmarks.searchqa import data as searchqa_data
+    from corsi.adapters.benchmark.searchqa import data as searchqa_data
 
     _prepare("searchqa", searchqa_source, searchqa_data, tmp_path, monkeypatch)
 
 
 @pytest.fixture(name="aime_source")
 def aime_source(tmp_path, monkeypatch):
-    from adapters.benchmarks.aime import data as data
+    from corsi.adapters.benchmark.aime import data as data
 
     raw = tmp_path / "raw"
     raw.mkdir()

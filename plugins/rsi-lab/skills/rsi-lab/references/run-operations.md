@@ -18,13 +18,13 @@
 
 框架预算是软限制，在途调用可能超额。模型价格或用量未知时说明完整性。参数改变后新建运行，原运行恢复保留累计用量和截止时间。
 
-镜像按显式 image、插件设置、默认 `corsi-corsi:latest` 选择。容器挂载当前仓库源码，镜像仍须具备对应依赖。模型配置可保存在 `local_runs/.rsi_lab/model.env` 并只读挂载；报告环境文件路径与变量名。
+默认使用零镜像宿主 ACP 执行路径；仅在显式配置 image 或插件设置 image 时切换容器模式。容器挂载当前仓库源码，镜像仍须具备对应依赖。模型配置可保存在 `local_runs/.rsi_lab/model.env` 并只读挂载；报告环境文件路径与变量名。
 
 ## 创建与启动
 
 创建配置与启动容器是两个动作。先核对配置和 dry run 命令，再执行授权范围内的运行。
 
-1. 调用 `rsi_lab_run action=create_experiment`，传 platform_root、name、base。base 使用目录返回的路径，如 `examples/searchqa_harness/searchqa.yaml`；operators 只覆盖所选阶段，counts 可指定 train/val/test，max_attempts 和 token_limit 按需要填写。返回配置位于 `local_runs/.rsi_lab/configs/generated/<name>.yaml`。
+1. 调用 `rsi_lab_run action=create_experiment`，传 platform_root、name、base。base 使用目录返回的路径，如 `examples/searchqa/recipe.yaml`；operators 只覆盖所选阶段，counts 可指定 train/val/test，max_attempts 和 token_limit 按需要填写。返回配置位于 `local_runs/.rsi_lab/configs/generated/<name>.yaml`。
 2. 调用 `action=start`，传 run_name、experiment 和 `dry_run=true`。experiment 使用生成或目录返回的配置标识；核对 commands 的实际步骤、镜像、目录和模型环境文件。dry run 不启动实验流水线，但可能探测镜像解释器及建立缓存目录。
 3. 用户授权已覆盖模型调用与预算后，以相同参数传 `dry_run=false, confirm=true`。缺少授权范围时先说明预计调用范围并询问。
 4. start 返回启动结果；使用 monitor detail 查看实验进度与终态。
@@ -70,4 +70,4 @@ Harness 数据缓存位于 `local_runs/.rsi_lab/dataset-cache`。是否下载由
 
 ## 核对实现
 
-操作与工具返回不一致时，定位插件内 `tools/rsi_lab_run_tool.py`、`rsi_lab_monitor_tool.py` 的实际 schema，页面路由查 `rsi_lab_api.py`，命令与控制流程查 `rsi_lab_core.py`。这些是故障追溯入口。
+操作与工具返回不一致时，定位 `corsi/lab/tools/rsi_lab_run_tool.py`、`rsi_lab_monitor_tool.py` 的实际 schema，页面路由查 `rsi_lab_api.py`，命令与控制流程查 `rsi_lab_core.py`（插件包内对应 `plugins/rsi-lab/tools/`）。

@@ -6,9 +6,11 @@ import yaml
 
 from corsi.kernel.assembly import create_run
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
 from tests.system_tests.substrate.evaluation.evaluation_recovery_recipe import environment, recipe
+
+pytestmark = pytest.mark.replay_e2e
 
 
 def test_transient_retry_keeps_unknown_usage_and_finishes(tmp_path, monkeypatch, direct_evaluation):

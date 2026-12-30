@@ -8,8 +8,10 @@ import pytest
 
 from corsi.cli import main
 
+pytestmark = pytest.mark.unit
 
-@pytest.mark.parametrize(
+
+@pytest.mark.parametrize(  # test-lint: allow-large-table (CLI command help completeness sweep)
     ("path", "phrases"),
     [
         (
@@ -34,10 +36,22 @@ from corsi.cli import main
             ),
         ),
         (("agent", "check"), ("ready: true means local checks passed", "No model is called")),
-        (("agent", "plan"), ("resolved Experiment configuration", "builtin:<case>/<config>.yaml")),
+        (("agent", "plan"), ("resolved Experiment configuration", "Configuration YAML path (Agent or Workspace)")),
         (
             ("agent", "setup"),
             ("Destination for the backend environment", "cached sources and dependencies"),
+        ),
+        (
+            ("example",),
+            ("corsi example ACTION --help", "Inspect official examples", "Download and verify"),
+        ),
+        (
+            ("init",),
+            ("Generate a minimal recipe.yaml", "Overwrite an existing non-empty destination"),
+        ),
+        (
+            ("harness",),
+            ("List available Harness backends", "Prepare a managed environment"),
         ),
         (("prepare",), ("prepare --resume --recipe recipe.yaml", "before saving the run identity")),
         (
@@ -93,21 +107,34 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path, capsys)
     choices = re.search(r"\{([^}]+)\}", help_text)
     assert choices is not None
     assert set(choices[1].split(",")) == {
+        "plan",
+        "init",
         "prepare",
         "run",
         "evaluate",
         "report",
         "doctor",
         "agent",
+        "example",
+        "harness",
         "checkpoint",
         "meta-agent",
         "hotfix",
+        "mcp",
+        "liteagent-acp",
+        "chat",
     }
-    for name in ("init", "eval", "experiment", "migrate-experiment"):
-        assert main([name, "--help"]) == 2
-    for name in ("run", "report"):
-        assert main([name, "--run-dir", str(tmp_path)]) == 2
     assert main(["prepare", "--config", "demo.yaml", "--resume", "--output", str(tmp_path)]) == 2
+
+
+@pytest.mark.parametrize("name", ["eval", "experiment", "migrate-experiment", "image"])
+def test_retired_cli_entries_return_usage_error(name):
+    assert main([name, "--help"]) == 2
+
+
+@pytest.mark.parametrize("name", ["run", "report"])
+def test_retired_run_dir_flag_is_rejected(name, tmp_path):
+    assert main([name, "--run-dir", str(tmp_path)]) == 2
 
 
 def test_argument_failure_remains_json(capsys):
@@ -117,7 +144,9 @@ def test_argument_failure_remains_json(capsys):
 
 
 def test_cli_does_not_replace_new_configuration_error_with_historical_http_error(tmp_path, monkeypatch, capsys):
-    from corsi import cli
+    import importlib
+
+    cli_module = importlib.import_module("corsi.cli.main")
 
     def invalid(args, cancelled):
         raise ValueError("New experiment output must be empty")
@@ -125,9 +154,9 @@ def test_cli_does_not_replace_new_configuration_error_with_historical_http_error
     def forbidden(*args, **kwargs):
         raise AssertionError("Historical diagnostics must not replace a configuration error")
 
-    monkeypatch.setattr(cli, "_execute", invalid)
-    monkeypatch.setattr("corsi.reports.progress.failure_reason", forbidden)
-    assert cli.main(["run", "--resume", "--output", str(tmp_path), "--format", "json"]) == 1
+    monkeypatch.setattr(cli_module, "_execute", invalid)
+    monkeypatch.setattr("corsi.report.progress.failure_reason", forbidden)
+    assert cli_module.main(["run", "--resume", "--output", str(tmp_path), "--format", "json"]) == 1
     captured = capsys.readouterr()
     assert not captured.out and "New experiment output must be empty" in captured.err
 

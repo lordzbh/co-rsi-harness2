@@ -17,8 +17,6 @@ config:
       model_api: auto
       reasoning_effort: high
       prompt_profile: qa_skill_v1
-      container_image: corsi-jiuwenswarm:latest
-      model_only_network: true
       trusted_model_gateway: true
       upstream_stream: true
     worker:
@@ -84,7 +82,7 @@ config:
       rollout:
         use: full_or_random_sampler
       diagnose:
-        module: library.common.operators.diagnose.component_rca
+        module: corsi.orchestration.operator.diagnose.component_rca
         name: ComponentDiagnose
         config:
           policy: *id001
@@ -96,7 +94,7 @@ config:
             config:
             - agent.yaml
       optimize:
-        module: library.common.operators.optimize.component_rca
+        module: corsi.orchestration.operator.optimize.component_rca
         name: ComponentOptimize
         config:
           policy: *id001
@@ -107,7 +105,7 @@ config:
           required_entries:
             prompts/system.md: true
       gate:
-        module: library.common.operators.gate.agent_gate
+        module: corsi.orchestration.operator.gate.agent_gate
         name: AgentGate
         config:
           require_strict_improvement: true

@@ -6,14 +6,15 @@ from collections import Counter
 
 import pytest
 
-from corsi.checkpoint import branch, catalog
 from corsi.kernel.assembly import create_run, resume_run
-from corsi.kernel.execution.supervisor import decode
+from corsi.kernel.checkpoint import branch, catalog
 from corsi.kernel.recipe import normalize_recipe
 from corsi.orchestration.runtime import OrchestrationRuntime
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
+from tests.unit_tests.algorithm.rrsi.rrsi_recipe import recipe as rrsi_recipe
 from tests.unit_tests.cli.commands import contents
-from tests.unit_tests.library.algorithms.rrsi.rrsi_recipe import recipe as rrsi_recipe
+
+pytestmark = pytest.mark.replay_e2e
 
 INSTRUCTION = "prompts/system.md"
 
@@ -58,9 +59,22 @@ def interrupt_rrsi_round(resolved, directory, tmp_path):
         assert decision["outcomes"] == [first, second]
         assert decision["winner_attempt"] == "attempt-1"
         assert run._kernel.archive.query(kind="attempt_finished") == []
+        assert run._kernel.archive.evaluation("attempt-0:train") is not None
+        assert run._kernel.archive.evaluation("attempt-1:train") is None
+        root_id = run.root_id
     round_workers, round_targets = worker_log.read_bytes(), target_log.read_bytes()
     assert round_workers.startswith(first_workers) and len(round_workers.splitlines()) == 4
-    assert round_targets.startswith(first_targets) and len(round_targets.splitlines()) == 5
+    assert round_targets.startswith(first_targets) and len(round_targets.splitlines()) == 4
+    assert Counter(
+        (call["snapshot"], call["task"], call["repetition"]) for call in map(json.loads, round_targets.splitlines())
+    ) == Counter(
+        {
+            (root_id, "val", 0): 1,
+            (root_id, "train", 0): 1,
+            (first["result"]["candidate"], "val", 0): 1,
+            (second["result"]["candidate"], "val", 0): 1,
+        }
+    )
 
     with resume_run(directory) as run:
         assert run._kernel.journal.get(decision_key) == decision
@@ -81,9 +95,11 @@ def method_recipe(root, method):
         return make_gepa_config(root)
     if method == "ace":
         from tests.support.recipe import make_config
-        from tests.system_tests.library.algorithms.ace.ace_recipe import ace_recipe
+        from tests.system_tests.algorithm.ace.ace_recipe import ace_recipe
 
-        return ace_recipe(make_config(root), root, "online")
+        config = ace_recipe(make_config(root), root, "online")
+        config["loop"]["max_attempts"] = 2
+        return config
     return rrsi_recipe(root)
 
 
@@ -209,9 +225,11 @@ def assert_rrsi_continuation(run, result, decision, model_calls, calls):
         (1, 0),
         (1, 1),
     ]
+    assert kernel.archive.evaluation("attempt-2:train") is not None
+    assert kernel.archive.evaluation("attempt-3:train") is None
     assert Counter((call["snapshot"], call["task"], call["repetition"]) for call in calls) == Counter(
         {
-            (incumbent, "train", 0): 2,
+            (incumbent, "train", 0): 1,
             (selected.snapshot_id, "val", 0): 1,
             (loser["candidate"]["snapshot_id"], "val", 0): 1,
         }
@@ -267,7 +285,9 @@ def test_checkpoint_branch_replays_the_natural_method_continuation(
     history = catalog.history(source)
     (checkpoint,) = history["checkpoints"]
     assert checkpoint["completed_round"] == 1
-    state = json.loads((source / "checkpoints/round-1.json").read_bytes())
+    manifest = json.loads((source / "checkpoints/round-1.json").read_bytes())
+    assert manifest["schema_version"] == 2
+    assert manifest["algorithm"]["id"] == method
     source_log = tmp_path / ("worker.jsonl" if method == "rrsi" else "model.jsonl")
     worker_prefix = source_log.read_bytes()
     target_prefix = (source / "target-calls.jsonl").read_bytes()
@@ -310,7 +330,8 @@ def test_checkpoint_branch_replays_the_natural_method_continuation(
         kernel = run._kernel
         imported = kernel.journal.get("branch:state")
         assert imported["completed_round"] == 1
-        assert decode(imported["state"]) == decode(state["state"])
+        published = json.loads((offline / "checkpoints/round-1.state.json").read_bytes())
+        assert imported["state"] == published
         assert kernel.archive.query(kind="attempt_started") == []
         continued = run.run()
         assert continued["status"] == "stopped"

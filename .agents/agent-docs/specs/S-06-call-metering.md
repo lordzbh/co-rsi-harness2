@@ -7,15 +7,15 @@ id: S-06-call-metering
 modules:
 - metering
 files:
-- src/corsi/substrate/metering/llm_meter.py
-- src/corsi/substrate/metering/agent_core_meter.py
-- src/corsi/substrate/metering/model_client.py
-- src/corsi/substrate/metering/pricing.py
-- src/corsi/substrate/metering/external_agent_meter.py
-- src/corsi/kernel/execution/worker_model.py
-- config/model_prices.example.yaml
-- src/corsi/substrate/storage/run_events.py
-- src/corsi/reports/usage.py
+- corsi/substrate/metering/llm_meter.py
+- corsi/substrate/metering/agent_core_meter.py
+- corsi/substrate/metering/model_client.py
+- corsi/substrate/metering/pricing.py
+- corsi/substrate/metering/external_agent_meter.py
+- corsi/kernel/dispatch/worker_model.py
+- corsi/substrate/model/model_prices.example.yaml
+- corsi/substrate/storage/run_events.py
+- corsi/report/usage.py
 ---
 
 
@@ -58,7 +58,7 @@ CallContext 绑定运行、尝试、评估及用途。UsageMeter 保存归一化
 
 `normalize_usage(...)` 统一提供方字段，`estimate_cost(...)` 按固定价格分类计算；`UsageMeter.check_budget()` 在请求前检查，`record(...)` 登记，`restore(facts)` 恢复，`summary(...)` 汇总。`UsageRecorder` 保存并读取已登记事实。模型接入层向本模块提供带调用身份和用途的响应、错误及用量事实。
 
-定义入口：[llm_meter.py](../../../src/corsi/substrate/metering/llm_meter.py)、[agent_core_meter.py](../../../src/corsi/substrate/metering/agent_core_meter.py)、[model_client.py](../../../src/corsi/substrate/metering/model_client.py)、[pricing.py](../../../src/corsi/substrate/metering/pricing.py)、[model_prices.yaml](../../../config/model_prices.example.yaml)。
+定义入口：[llm_meter.py](../../../corsi/substrate/metering/llm_meter.py)、[agent_core_meter.py](../../../corsi/substrate/metering/agent_core_meter.py)、[model_client.py](../../../corsi/substrate/metering/model_client.py)、[pricing.py](../../../corsi/substrate/metering/pricing.py)、[model_prices.yaml](../../../corsi/substrate/model/model_prices.example.yaml)。
 
 ### 3.1 调用来源与计量接入
 
@@ -70,9 +70,11 @@ CallContext 绑定运行、尝试、评估及用途。UsageMeter 保存归一化
 | --- | --- | --- |
 | `gateway` | 本地模型网关逐次提供调用事实及原始 usage | 缺失或部分缺失记 `usage_unknown`、已知小计和 WARN，不因缺失本身停止 |
 | `external` | 适配器可提供最终汇总，声明明细或汇总粒度 | 完整时记实测；缺失或不完整记 unknown/WARN；不可见内部调用次数保持未知 |
-| `none` | 纯黑盒，不将任意输出解释为计量事实 | WARN 并标 `unmetered`，不贡献预算停止依据，报告未覆盖范围 |
+| `none` | 纯黑盒或已声明的无模型判分 | 记 `unmetered`，不贡献预算停止依据。未计量的模型调用仍发出 WARN |
 
 未标记第三方适配器默认 `none` 并 WARN；内置适配器必须逐个核实和标注，未确认前采用 `none`，不能批量假定为 gateway。非法标记按配置错误拒绝。网关明细与同作用域外部汇总只选一个计账来源，不重复累加；不要求追索不可见内部明细。`none` 不绕过 run 已因其他已计量调用耗尽预算而停止的状态。
+
+冻结的评分计量声明为 `mode=none, no_model=true` 时，对应的 `grading_usage` 调用保留原始 `unmetered` 账目，省略缺用量告警。`usage_context` 将这些记录解释为确定性评分。声明仅作用于相应的评分调用，Target、Worker 和其他评分的真实用量缺失仍按原计量方式告警。
 
 `requires_usage` 是 Target 独立输出契约，不是预算开关，不由 metering 推断或自动设置。`true` 时缺用量可按 Target 契约判定结果失败，预算层仍按 WARN/unknown 处理；纯黑盒 Target 应声明 false。完整的零用量必须有可见协议事实支持，不能与缺 usage 混同。
 
@@ -175,7 +177,7 @@ Task 网关的共享 `max_calls` 涵盖主请求和具名角色请求，已派�
 
 - Diagnose、Target 执行和模型判分分别归入 worker、target、grading；并发运行之间不会串账。
 - 两种原始缓存口径归一化后得到相同总输入；缓存和推理 Token 不重复累加。
-- gateway/external 缺 usage（含 `token_usage=None`）记录 unknown/WARN；none 及未标记插件为 unmetered/WARN；标记不自动切换，不估算、不补零。
+- gateway/external 缺 usage（含 `token_usage=None`）记录 unknown 并告警。`none` 及未标记插件记录 unmetered，按冻结声明核对确定性评分的告警例外。计量标记保持原声明，账本保留未知用量。
 - 同一调用的多次事件、明细与汇总、历史结果引用均不重复计量；实际重试产生独立消耗。
 - 输出校验失败仍保留已经返回的用量；流式累计事件不重复加账，中断后的部分用量明确标注。
 - 已知模型按固定价格计算并保存依据；未知价格、必要分类缺失保持未知或不完整；服务方费用不与估算叠加。
@@ -198,6 +200,13 @@ Task 网关的共享 `max_calls` 涵盖主请求和具名角色请求，已派�
 
 外部 Agent 在派发前保存用量回执。Agentic 的 `agentic-usage` 由底座按稳定执行身份登记，恢复重复收集不重复计量。没有可靠计数时保留已知部分和 unknown；实际已派发的外部消耗可能超过可观测预算。 `ctx.record` 的诊断产物与正式账本分别维护，Worker 回执见 [S-15](S-15-agent-components.md#外部-agent-请求与暂存交接)。
 
-原 S-12 的 `usage_context` 是账本解释视图。它与成本分组只消费主报告 sequence 内的已提交用量，旧报告保留当时的原始用量。只有冻结的评分计量声明为 `mode=none, no_model=true` 且账目来自相应的 grading 调用时，才解释为无模型评分。原始用量、Target 未知事实、第三方未计量评分和缺价格仍单独保留。 `budget_exhausted` 且存在 `incomplete_usage` 时，阅读页使用已提交的停止原因。 [阅读层用量解释](../../../src/corsi/views/usage.py)
+原 S-12 的 `usage_context` 是账本解释视图。它与成本分组只消费主报告 sequence 内的已提交用量，旧报告保留当时的原始用量。只有冻结的评分计量声明为 `mode=none, no_model=true` 且账目来自相应的 grading 调用时，才解释为无模型评分。原始用量、Target 未知事实、第三方未计量评分和缺价格仍单独保留。 `budget_exhausted` 且存在 `incomplete_usage` 时，阅读页使用已提交的停止原因。 [阅读层用量解释](../../../corsi/report/usage.py)
 
 当 Rollout 算子退出而评估仍在进行，已发生的 Target 或 grade 用量按各自执行和模型调用身份保存。重读已存结果不增加用量，实际重派另计。流中的累计计数不能认证为终止用量；若已取得合法的提供方终止用量，结果因缺 DONE 或其他协议错误仍失败，但已知用量可保留。其余未结算部分标为未知。 [流传输边界](S-10-managed-execution.md#可信模型流传输)
+
+
+## Benchmark组合回执的入账边界
+
+组合Benchmark的token_usage.components由Evaluator展开，每个组件保留原provider/model/normalization/call_count/complete、合法role_usage，按冻结的组件计量模式分别调用既有UsageMeter.record。总量不再重复入账；稳定组件ID附着于原正式评分调用ID，恢复保持幂等。声明与失败处理见[S-05](S-05-evaluation-engine.md#组合评分用量回执)。本机制不改变网关自动计量和外部计量的归属，不把未知用量转换为已知零费用。
+
+组件省略 complete 时与单回执一致，默认按 true 处理，实际完整性仍由计量器结合计数检查。汇总按字段累加已知的输入、输出、缓存读取、缓存写入和推理计数，不重复累加到总消耗。外层汇总或声明不一致时，保留已知用量，各子账均标记为不完整。

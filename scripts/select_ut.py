@@ -7,7 +7,6 @@ import ast
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from time import perf_counter
 
+try:
+    import _selection_common as selection_common
+except ModuleNotFoundError:
+    from scripts import _selection_common as selection_common
+
 PLAN_LOG = logging.getLogger(__name__ + ".plan")
 ROOT = Path(__file__).resolve().parent.parent
 UT = "tests/unit_tests/"
@@ -23,37 +27,30 @@ ST = "tests/system_tests/"
 DOCUMENT_UT = UT + "test_managed_documents.py"
 RULES = "scripts/ut_selection.json"
 SELECTOR = "scripts/select_ut.py"
+COMMON_SELECTOR = "scripts/_selection_common.py"
 DOC_FILES = {
-    "README.md",
-    "README.zh.md",
     "CONTRIBUTING.md",
     "CLAUDE.md",
     "AGENTS.md",
-    "agent-text-inventory.md",
-    "tests/README.md",
+    "corsi/harness/AGENTS.md",
+    "corsi/harness/CLAUDE.md",
 }
-CODE_ROOTS = ("src/corsi/", "library/", "adapters/", "examples/", "experiments/", "plugins/", "apps/")
-PYTEST = ("-m", "pytest", "-v", "-n", "2", "--dist=worksteal")
+CODE_ROOTS = ("corsi/", "examples/", "plugins/", "scripts/")
+PYTEST_CI = ("-m", "pytest", "-v", "-n", "2", "--dist=worksteal")
 RULE_FAILURE = 7
+HUB_FANOUT_LIMIT = 15
 
 
 class RuleError(ValueError):
     pass
 
 
-def git_executable():
-    executable = shutil.which("git")
-    if executable is None:
-        raise FileNotFoundError("git executable not found")
-    return str(Path(executable).absolute())
-
-
-def git(root, *args):
-    return subprocess.check_output([git_executable(), *args], cwd=root, stderr=subprocess.PIPE)
-
-
-def names(data):
-    return [os.fsdecode(part) for part in data.split(b"\0")[:-1]]
+git_executable = selection_common.git_executable
+git = selection_common.run_git
+names = selection_common.split_nul
+resolve = selection_common.git_resolve
+test_file = selection_common.is_test_file
+_is_readme_file = selection_common.is_readme_file
 
 
 def inventory(root, *, st_head=None):
@@ -75,21 +72,16 @@ def checkout_file(root, path):
 
 
 def diff(root, *revisions):
-    records = iter(names(git(root, "diff", "--name-status", "-z", "-M", "--no-ext-diff", *revisions, "--")))
-    for status in records:
-        path = next(records)
-        if status.startswith("R"):
-            yield "D", path
-            yield "A", next(records)
-        elif status.startswith("C"):
-            yield "M", path
-            yield "A", next(records)
-        else:
-            yield status, path
+    raw = git(root, "diff", "--name-status", "-z", "-M", "--no-ext-diff", *revisions, "--")
+    yield from selection_common.parse_name_status_records(raw, keep_copy_source=True)
 
 
-def resolve(root, rev):
-    return git(root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").decode().strip()
+def merge_base(root, base, head):
+    resolved = resolve(root, base)
+    try:
+        return git(root, "merge-base", resolved, head).decode().strip()
+    except subprocess.CalledProcessError:
+        return resolved
 
 
 def changes_for(root, base, head):
@@ -98,7 +90,7 @@ def changes_for(root, base, head):
         changes.extend(("A", path) for path in names(git(root, "ls-files", "-z", "--others", "--exclude-standard")))
         return changes
     try:
-        return list(diff(root, resolve(root, base), head))
+        return list(diff(root, merge_base(root, base, head), head))
     except subprocess.CalledProcessError:
         return None
 
@@ -107,20 +99,25 @@ def matches(path, pattern):
     return path.startswith(pattern) if pattern.endswith("/") else path == pattern.partition("::")[0]
 
 
-def test_file(path, prefix):
-    name = PurePosixPath(path).name
-    return path.startswith(prefix) and name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+def target_covers(parent, child):
+    if parent == child:
+        return True
+    if "::" in parent:
+        return "::" in child and child.startswith((parent + "[", parent + "::"))
+    return matches(child.partition("::")[0], parent)
+
+
+def targets_overlap(first, second):
+    return target_covers(first, second) or target_covers(second, first)
 
 
 def deduplicate(targets):
     targets = set(targets)
-    selected = []
-    for target in targets:
-        path = target.partition("::")[0]
-        parents = (other for other in targets if other != target and "::" not in other)
-        if not any(matches(path, parent) for parent in parents):
-            selected.append(target)
-    return sorted(selected)
+    return sorted(
+        target
+        for target in targets
+        if not any(target_covers(other, target) for other in targets if other != target)
+    )
 
 
 def unique_fields(pairs):
@@ -145,14 +142,16 @@ def entries(value, label, paths, *, tests=False, empty=False, test_prefix=UT):
         if not isinstance(item, str) or item in seen:
             raise RuleError(f"{label}: invalid or duplicate entry {item!r}")
         seen.add(item)
-        path = item.partition("::")[0] if label in {"base", "replay_e2e"} else item
+        path = item.partition("::")[0] if tests else item
         normalized = PurePosixPath(path)
         canonical = normalized.as_posix() == path.removesuffix("/") and path not in {".", "./", ""}
         relative = not normalized.is_absolute() and ".." not in normalized.parts
-        forbidden = any(marker in path for marker in ("\\", "\0", "::")) or "" in item.split("::")
+        forbidden = any(marker in path for marker in ("\\", "\0", "::")) or "\0" in item or "" in item.split("::")
         if forbidden or not relative or not canonical:
             raise RuleError(f"{label}: invalid repository path or node {item!r}")
-        valid_target = test_file(path, test_prefix) or (path.startswith(test_prefix) and path.endswith("/"))
+        valid_target = test_file(path, test_prefix) or (
+            "::" not in item and path.startswith(test_prefix) and path.endswith("/")
+        )
         if tests and not valid_target:
             tier = "UT" if test_prefix == UT else "ST"
             raise RuleError(f"{label}: expected a {tier} target, got {item!r}")
@@ -173,20 +172,26 @@ def load_rules(root, paths, *, rules_root=None):
         raise RuleError(f"{RULES}: {exc}") from exc
 
 
+def _validate_base_group_disjoint(base_targets, groups):
+    for name, group in groups.items():
+        for target in group["tests"]:
+            overlap = next(
+                (base_target for base_target in base_targets if targets_overlap(base_target, target)),
+                None,
+            )
+            if overlap is not None:
+                raise RuleError(f"groups.{name}.tests: {target!r} overlaps with base target {overlap!r}")
+
+
 def parse_rules(content, paths=None):
     rules = json.loads(content, object_pairs_hook=unique_fields)
     if isinstance(rules, dict):
         rules.pop("enabled_scopes", None)  # Historical PR snapshots carried this rollout setting.
-    has_replay = isinstance(rules, dict) and "replay_e2e" in rules
-    expected_fields = {"base", "groups"} | ({"replay_e2e"} if has_replay else set())
-    fields(rules, expected_fields, RULES)
+        rules.pop("replay_e2e", None)  # Moved to scripts/st_selection.json ci_smoke.
+    fields(rules, {"base", "groups"}, RULES)
     entries(rules["base"], "base", paths, tests=True, empty=True)
-    if any(target.endswith("/") for target in rules["base"]):
-        raise RuleError("base: register individual UT files, not directories")
-    if has_replay:
-        entries(rules["replay_e2e"], "replay_e2e", paths, tests=True, empty=True, test_prefix=ST)
-        if any(target.endswith("/") for target in rules["replay_e2e"]):
-            raise RuleError("replay_e2e: register individual ST files, not directories")
+    if any("::" not in target or not test_file(target.partition("::")[0], UT) for target in rules["base"]):
+        raise RuleError("base: register individual test nodes (file.py::test_name), not whole files or directories")
     groups = rules["groups"]
     if not isinstance(groups, dict):
         raise RuleError("groups: expected named groups")
@@ -197,11 +202,12 @@ def parse_rules(content, paths=None):
         fields(group, {"sources", "tests"}, label)
         entries(group["sources"], f"{label}.sources", paths)
         entries(group["tests"], f"{label}.tests", paths, tests=True)
+    _validate_base_group_disjoint(rules["base"], groups)
     return rules
 
 
 def rule_targets(rules):
-    return set(rules["base"]).union(rules.get("replay_e2e", ()), *(g["tests"] for g in rules["groups"].values()))
+    return set(rules["base"]).union(*(g["tests"] for g in rules["groups"].values()))
 
 
 # Collect each declared target independently within one pytest process. A directory
@@ -235,9 +241,7 @@ def check_collection(root, targets):
         nodes = json.loads(report.read_text(encoding="utf-8")) if report.exists() else []
 
     def collected(target):
-        if "::" in target:
-            return any(node == target or node.startswith((target + "[", target + "::")) for node in nodes)
-        return any(matches(node.partition("::")[0], target) for node in nodes)
+        return any(target_covers(target, node) for node in nodes)
 
     missing = [target for target in sorted(targets) if not collected(target)]
     if result.returncode or missing:
@@ -248,7 +252,7 @@ def check_collection(root, targets):
 
 
 def module(path):
-    parts = PurePosixPath(path.removeprefix("src/")).with_suffix("").parts
+    parts = PurePosixPath(path).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
@@ -298,7 +302,9 @@ def reverse_imports(root, paths, changed):
 def mirror(path):
     for root in CODE_ROOTS:
         if path.startswith(root):
-            relative = PurePosixPath(path.removeprefix(root) if root == "src/corsi/" else path)
+            relative = PurePosixPath(path.removeprefix(root) if root == "corsi/" else path)
+            if root == "plugins/":
+                relative = PurePosixPath(*(part.replace("-", "_") for part in relative.parts))
             return UT + str(relative.with_name("test_" + relative.name))
     return None
 
@@ -309,7 +315,6 @@ class Plan:
     unmatched: list = field(default_factory=list)
     fallback: list = field(default_factory=list)
     system: set = field(default_factory=set)
-    replay_targets: list = field(default_factory=list)
     collection_targets: list = field(default_factory=list)
     rule_error: str | None = None
     product: bool = False
@@ -324,22 +329,50 @@ class Plan:
         if self.rule_error:
             return []
         if self.product and self.fallback:
-            return deduplicate([UT, *self.replay_targets]) if self.replay_targets else [UT]
+            return [UT]
         return unit
 
 
 def documentation(path):
-    return path in DOC_FILES or path.startswith(("docs/", ".agents/agent-docs/")) and path.endswith(".md")
+    return (
+        path in DOC_FILES
+        or _is_readme_file(path)
+        or (
+            path.startswith(("docs/", ".agents/agent-docs/", ".agents/skills/", "plugins/rsi-lab/skills/"))
+            and path.endswith(".md")
+        )
+    )
 
 
 def shared(path):
     return path in {
         SELECTOR,
+        COMMON_SELECTOR,
+        "pyproject.toml",
         "pytest.ini",
         ".pytest.ini",
         "setup.cfg",
         "tox.ini",
     } or path in {"conftest.py", "tests/conftest.py"} or PurePosixPath(path).name == "pytest_plugins.py"
+
+
+def _subsystem(path):
+    stripped = path.removeprefix("corsi/")
+    parts = PurePosixPath(stripped).parts
+    if not parts:
+        return ""
+    if path.startswith("corsi/"):
+        return f"corsi/{parts[0]}"
+    if parts[0] in {"examples", "plugins"} and len(parts) >= 2:
+        return f"{parts[0]}/{parts[1]}"
+    return parts[0]
+
+
+def _allows_two_hop(source, importer, reverse):
+    if not (importer.startswith("tests/support/") or _subsystem(importer) == _subsystem(source)):
+        return False
+    ut_importers = sum(1 for candidate in reverse.get(module(importer), ()) if test_file(candidate, UT))
+    return ut_importers <= HUB_FANOUT_LIMIT
 
 
 def automatic_matches(path, paths, python_changes, reverse):
@@ -353,10 +386,55 @@ def automatic_matches(path, paths, python_changes, reverse):
         for importer in reverse.get(module(path), ()):
             if test_file(importer, UT):
                 found[importer].add("direct import")
+            if not _allows_two_hop(path, importer, reverse):
+                continue
             for test in reverse.get(module(importer), ()):
                 if test_file(test, UT):
                     found[test].add(f"two-hop import via {importer}")
     return found
+
+
+def unmatched_code_files(root, paths, rules, *, roots=("corsi/", "plugins/", "scripts/")):
+    """Return non-__init__ Python files under roots with no automatic or group UT association."""
+    prod_py = set()
+    for path in paths:
+        if not path.endswith(".py") or not path.startswith(roots):
+            continue
+        if not shared(path) and PurePosixPath(path).name != "__init__.py":
+            prod_py.add(path)
+    reverse = reverse_imports(root, paths, prod_py)
+    unmatched = []
+    for path in sorted(prod_py):
+        if automatic_matches(path, paths, prod_py, reverse):
+            continue
+        if any(
+            matches(path, item)
+            for group in rules["groups"].values()
+            for item in (*group["sources"], *group["tests"])
+        ):
+            continue
+        unmatched.append(path)
+    return unmatched
+
+
+def orphan_ut_files(root, paths, rules):
+    """Return UT files that cannot be selected by changing any production source file."""
+    prod_py = set()
+    for path in paths:
+        if path.endswith(".py") and path.startswith(CODE_ROOTS) and not shared(path):
+            prod_py.add(path)
+    reverse = reverse_imports(root, paths, prod_py)
+    reachable = {UT + "scripts/test_select_ut.py"}
+    for path in sorted(prod_py):
+        reachable.update(automatic_matches(path, paths, prod_py, reverse))
+    for group in rules["groups"].values():
+        reachable.update(group["tests"])
+    ut_files = sorted(path for path in paths if test_file(path, UT))
+    return [
+        path
+        for path in ut_files
+        if not any(targets_overlap(target, path) for target in reachable)
+    ]
 
 
 def check_group_overlap(root, paths, groups):
@@ -396,25 +474,18 @@ def check_group_overlap(root, paths, groups):
 
 
 def select(root, paths, changes, rules, rule_error=None):
-    replay_list = list(rules.get("replay_e2e", [])) if rules is not None else []
-    registered_replay = {item.partition("::")[0] for item in replay_list}
-    plan = Plan(replay_targets=replay_list, rule_error=rule_error)
+    plan = Plan(rule_error=rule_error)
     if changes is None:
         plan.product = True
         plan.fallback.append("incremental Git diff unavailable")
         return plan
     product = set()
-    replay_changed = False
     for status, path in changes:
         if test_file(path, ST):
             if status == "D":
                 PLAN_LOG.info("Deleted ST: %s", path)
             elif path in paths:
-                if path in registered_replay:
-                    plan.reasons[path].add(f"{path}: changed replay_e2e")
-                    replay_changed = True
-                else:
-                    plan.system.add(path)
+                plan.system.add(path)
             continue
         if status == "T" and not path.startswith(".agents/skills/"):
             plan.fallback.append(f"{path}: Git file type changed")
@@ -430,15 +501,12 @@ def select(root, paths, changes, rules, rule_error=None):
                 plan.fallback.append(f"{path}: shared test input")
             elif status != "D" and (status not in {"A", "M"} or path not in paths):
                 plan.fallback.append(f"{path}: unsupported or missing checkout file ({status})")
-    plan.product = bool(product or replay_changed or rule_error)
+    plan.product = bool(product or rule_error)
     if rules is None:
         return plan
 
     for target in rules["base"]:
         plan.reasons[target].add("base")
-    if plan.product:
-        for target in replay_list:
-            plan.reasons[target].add("replay_e2e")
     python_changes = {path for path in product if path.endswith(".py") and not shared(path)}
     reverse = {}
     if python_changes:
@@ -466,18 +534,19 @@ def select(root, paths, changes, rules, rule_error=None):
 
 def add_changed_rule_targets(plan, previous, current, paths):
     targets = set()
-    for key in ("base", "replay_e2e"):
-        targets.update(current.get(key, []))
-        for old in previous.get(key, []):
-            # A removed node may no longer collect. Exercise its surviving file.
-            targets.add(old if old in targets else old.partition("::")[0])
+    targets.update(current.get("base", []))
+    for old in previous.get("base", []):
+        # A removed node may no longer collect. Exercise its surviving file.
+        targets.add(old if old in targets else old.partition("::")[0])
     old_groups = previous.get("groups", {})
     for name in old_groups.keys() | current["groups"].keys():
         old = old_groups.get(name, {})
         new = current["groups"].get(name, {})
         if old != new:
-            targets.update(old.get("tests", []))
-            targets.update(new.get("tests", []))
+            new_tests = new.get("tests", [])
+            targets.update(new_tests)
+            for old_target in old.get("tests", []):
+                targets.add(old_target if old_target in new_tests else old_target.partition("::")[0])
     targets.add(UT + "scripts/test_select_ut.py")
     for target in targets:
         if any(matches(path, target) for path in paths):
@@ -486,13 +555,66 @@ def add_changed_rule_targets(plan, previous, current, paths):
         plan.unmatched.remove(RULES)
 
 
-def print_plan(plan, targets):
-    for target, reasons in sorted(plan.reasons.items()):
-        for reason in sorted(reasons):
-            PLAN_LOG.info("  %r <- %s", target, reason)
+def _is_verbosity_flag(opt):
+    if opt in {"--verbose", "--quiet"} or opt.startswith("--verbosity"):
+        return True
+    if opt.startswith("-") and not opt.startswith("--"):
+        return set(opt[1:]) in ({"v"}, {"q"})
+    return False
+
+
+def _has_verbosity_option(pytest_options):
+    return any(_is_verbosity_flag(opt) for opt in pytest_options)
+
+
+def _is_xdist_flag(opt):
+    if opt in {"-n", "--numprocesses"} or opt.startswith("--numprocesses="):
+        return True
+    if opt.startswith("-n") and len(opt) > 2:
+        suffix = opt[2:]
+        return suffix.isdigit() or suffix in {"auto", "logical"}
+    return False
+
+
+def _has_xdist_option(pytest_options):
+    return any(_is_xdist_flag(opt) for opt in pytest_options)
+
+
+def _resolve_local_jobs(targets, jobs):
+    if jobs is not None:
+        return jobs
+    default_jobs = selection_common.default_local_jobs()
+    if targets and all("::" in target for target in targets):
+        return min(default_jobs, len(targets))
+    return default_jobs
+
+
+def build_pytest_command(targets, *, ci_run, pytest_options=(), jobs=None, verbose=False):
+    """Build the pytest argv for CI (--ci-run) or local (--run) execution."""
+    if ci_run:
+        return [sys.executable, *PYTEST_CI, *pytest_options, "--", *targets]
+    cmd = [sys.executable, "-m", "pytest"]
+    if not _has_verbosity_option(pytest_options):
+        cmd.append("-v" if verbose else "-q")
+    if not _has_xdist_option(pytest_options):
+        worker_count = _resolve_local_jobs(targets, jobs)
+        if worker_count > 1 and selection_common.has_xdist():
+            cmd.extend(["-n", str(worker_count), "--dist=worksteal"])
+    cmd.extend([*pytest_options, "--", *targets])
+    return cmd
+
+
+def print_plan(plan, targets, *, verbose=True):
+    if verbose:
+        for target, reasons in sorted(plan.reasons.items()):
+            for reason in sorted(reasons):
+                PLAN_LOG.info("  %r <- %s", target, reason)
     PLAN_LOG.info("Candidate UT: %r", plan.candidate)
     for path in plan.unmatched:
-        PLAN_LOG.info("No UT association: %s", path)
+        if path.endswith(".py") and path.startswith(CODE_ROOTS):
+            PLAN_LOG.warning("No UT association (unmatched code): %s", path)
+        else:
+            PLAN_LOG.info("No UT association: %s", path)
     for reason in plan.fallback:
         PLAN_LOG.info("Full UT: %s", reason)
     if plan.rule_error:
@@ -549,21 +671,40 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--preview", action="store_true")
     modes.add_argument("--ci-run", action="store_true", help="execute CI targets with pytest options after --")
-    modes.add_argument("--run", action="store_true")
+    modes.add_argument("--run", action="store_true", help="execute local targets with pytest options after --")
     modes.add_argument("--ci-plan", type=Path, metavar="FILE", help="write a CI plan without collecting tests")
     modes.add_argument("--check-rules", action="store_true")
     parser.add_argument("--light", action="store_true", help="check rule schema and paths only")
     parser.add_argument("--base", help="comparison baseline commit")
     parser.add_argument("--head", help="commit under test")
     parser.add_argument("--replay", action="store_true", help="preview a historical head using the current rules")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="pytest-xdist worker count for --run (default: min(8, cpu_count); 1 for serial)",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="show per-target selection reasons and run pytest with -v in --run mode",
+    )
     argv = list(sys.argv[1:] if argv is None else argv)
     pytest_options = []
     if "--" in argv:
         split = argv.index("--")
         pytest_options, argv = argv[split + 1:], argv[:split]
     args = parser.parse_args(argv)
-    if pytest_options and not args.ci_run:
-        parser.error("pytest options require --ci-run")
+    if pytest_options and not (args.ci_run or args.run):
+        parser.error("pytest options require --run or --ci-run")
+    if args.jobs is not None:
+        if not args.run:
+            parser.error("--jobs requires --run")
+        if args.jobs < 1:
+            parser.error("--jobs must be >= 1")
+    if args.verbose and not args.run:
+        parser.error("--verbose requires --run")
     if args.ci_plan or args.ci_run:
         if not args.head:
             parser.error("CI modes require --head")
@@ -599,8 +740,11 @@ def main(argv=None):
                 by_path.update((path, status) for status, path in workspace)
                 changes = [(status, path) for path, status in by_path.items()]
         if changes == []:
+            if args.run:
+                PLAN_LOG.info("No local changes detected; nothing to run")
+                return 0
             parser.error("empty Git diff")
-        check_rules = changes is None or any(path in {RULES, SELECTOR} for _, path in changes)
+        check_rules = changes is None or any(path in {RULES, SELECTOR, COMMON_SELECTOR} for _, path in changes)
         use_workspace = head is None or requires_checkout
         if not use_workspace and head == current and not args.replay:
             use_workspace = not changes_for(ROOT, None, None)
@@ -608,7 +752,13 @@ def main(argv=None):
         if changes and any(path == RULES for _, path in changes):
             previous = {}
             if ("A", RULES) not in changes:
-                old_ref = args.base if head is not None else "HEAD"
+                if head is not None:
+                    try:
+                        old_ref = merge_base(ROOT, args.base, head)
+                    except subprocess.CalledProcessError:
+                        old_ref = args.base
+                else:
+                    old_ref = "HEAD"
                 try:
                     previous = parse_rules(git(ROOT, "show", f"{old_ref}:{RULES}"))
                 except ValueError as exc:
@@ -634,7 +784,7 @@ def main(argv=None):
         logging.getLogger(__name__).error("Rule validation failed: %s", exc)
         return RULE_FAILURE
     targets = deduplicate([*plan.targets, *plan.system]) if args.run else plan.targets
-    print_plan(plan, targets)
+    print_plan(plan, targets, verbose=not args.run or args.verbose)
     PLAN_LOG.info("Selection: %.3fs", perf_counter() - started)
     if plan.rule_error and not args.ci_plan:
         return RULE_FAILURE
@@ -653,18 +803,21 @@ def main(argv=None):
             "rule_error": plan.rule_error,
             "check_rules": check_rules,
         }
-        with tempfile.NamedTemporaryFile(mode="w", dir=args.ci_plan.parent, delete=False) as output:
-            json.dump(payload, output, ensure_ascii=True)
-        os.replace(output.name, args.ci_plan)
+        selection_common.atomic_write_text(args.ci_plan, json.dumps(payload, ensure_ascii=True))
         return RULE_FAILURE if plan.rule_error else 0
     status = 0
     if args.ci_run and not plan.targets:
         return 77
     if (args.run or args.ci_run) and targets:
         pytest_started = perf_counter()
-        status = subprocess.run(
-            [sys.executable, *PYTEST, *pytest_options, "--", *targets], cwd=ROOT, check=False
-        ).returncode
+        pytest_cmd = build_pytest_command(
+            targets,
+            ci_run=args.ci_run,
+            pytest_options=pytest_options,
+            jobs=args.jobs,
+            verbose=args.verbose,
+        )
+        status = subprocess.run(pytest_cmd, cwd=ROOT, check=False).returncode
         PLAN_LOG.info(
             "pytest exit=%s, pytest=%.3fs, total=%.3fs",
             status,

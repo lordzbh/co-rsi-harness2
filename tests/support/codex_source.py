@@ -6,8 +6,8 @@ import subprocess
 
 import pytest
 
-from corsi.agents.codex import release_identity
-from corsi.agents.codex.source import CORE_FILE, build
+from corsi.harness.codex import release_identity
+from corsi.harness.codex.source import CORE_FILE, build
 from tests.support.paths import git_executable
 
 
@@ -28,7 +28,7 @@ def source_environment(tmp_path, monkeypatch):
         release=release_identity(),
         toolchain=build.TOOLCHAIN,
         platform="linux/arm64",
-        builder_image="fixture",
+        builder="fixture",
         profile=build.PROFILE,
         baseline_binary_sha256=build.binary_sha256(baseline),
     )

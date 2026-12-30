@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from adapters.benchmarks.searchqa.benchmark import SearchQA, _split_tasks
-from corsi.adapters.benchmarks.pinned_data import digest, encode
+from corsi.adapters.benchmark.pinned_data import digest, encode
+from corsi.adapters.benchmark.searchqa.benchmark import SearchQA, _split_tasks
 from corsi.contracts.benchmark import prepared_benchmark
 from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict
@@ -22,9 +22,6 @@ class OfflineSearchQABenchmark(SearchQA):
 
     @classmethod
     def resolve_config(cls, config, *, base_dir):
-        from corsi.compatibility import SPLITS, aliases
-
-        config = aliases(config, SPLITS)
         result = fields(config, {"test": None}, required=("train", "val"))
         for split in ("train", "val", "test"):
             value = result[split]

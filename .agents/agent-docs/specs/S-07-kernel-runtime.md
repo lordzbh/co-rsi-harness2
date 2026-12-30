@@ -7,13 +7,13 @@ id: S-07-kernel-runtime
 modules:
 - kernel-runtime
 files:
-- src/corsi/kernel/runtime.py
-- src/corsi/kernel/execution/supervisor.py
-- src/corsi/kernel/state/journal.py
-- src/corsi/kernel/evaluation/managed.py
-- library/algorithms/rrsi/orchestrator.py
-- library/algorithms/rrsi/operators/_rrsi.py
-- src/corsi/kernel/scheduling/coordinator.py
+- corsi/kernel/runtime.py
+- corsi/substrate/execution/supervisor.py
+- corsi/kernel/state/journal.py
+- corsi/kernel/evaluation/managed.py
+- corsi/algorithm/rrsi/orchestrator.py
+- corsi/algorithm/rrsi/operators/_rrsi.py
+- corsi/kernel/scheduling/coordinator.py
 - tests/unit_tests/kernel/test_durable_concurrency_recovery.py
 ---
 
@@ -53,7 +53,7 @@ Kernel 持有运行配置和执行所有权，运行记录提供恢复依据。�
 
 `Kernel.run(root)` 初始化或恢复运行，返回已保存的运行结果；`Kernel.audit(snapshot_id, evaluation_id=...)` 为明确选定版本开展独立 Test 审计。执行的启动、终止和恢复查询通过 [受管执行接口](S-10-managed-execution.md) 完成。阶段事实由 Journal 与 Archive 协作保存，语义以以下提交顺序为准。
 
-定义入口：[runtime.py](../../../src/corsi/kernel/runtime.py)、[execution.py](../../../src/corsi/kernel/execution/supervisor.py)、[journal.py](../../../src/corsi/kernel/state/journal.py)、[evaluation.py](../../../src/corsi/kernel/evaluation/managed.py)。
+定义入口：[runtime.py](../../../corsi/kernel/runtime.py)、[worker.py](../../../corsi/kernel/dispatch/worker.py)、[supervisor.py](../../../corsi/substrate/execution/supervisor.py)、[journal.py](../../../corsi/kernel/state/journal.py)、[evaluation.py](../../../corsi/kernel/evaluation/managed.py)。
 
 ### 3.1 初始化与六步推进
 
@@ -97,6 +97,8 @@ Kernel 持有运行配置和执行所有权，运行记录提供恢复依据。�
 ACE 和 AHE 在 `attempt_started.parent` 登记 current，GEPA 在 Select 成功后保存 `attempt-N:parent`。候选谱系、后续调用和失败收尾以本次登记的父快照为准。历史记录可读取旧 Select 或尝试终态中的父本。
 
 各阶段保存已经确定的业务输入和结果：父本选择、Scope、算子配置、Rollout 任务和适用的随机种子、复用引用、诊断、候选快照与 Diff、Filter 结果、评估关联和 Gate 决策。恢复时重建临时工作区和阶段能力，沿用这些业务事实。需要序列化的是阶段输入和产物，不保存 Python 调用栈或运行中的客户端对象。
+
+默认串行编排恢复已登记的 Select 调用时，沿用原调用中的版本摘要，并核对可选快照及顺序。后来取得的父本 Validation 评分用于后续决策。
 
 恢复请求先核对运行配置及实现身份。发现影响行为的算子、适配器或配置变化时报告不匹配，不静默将新逻辑用于旧 attempt。已有完成记录的阶段直接复用；已经保存接受终态时，重建可选父本状态，不重新执行 Gate 或重复晋升。
 
@@ -224,14 +226,14 @@ RRSI 在提案前冻结噪声标定，只有基座及轮次胜者更新历史最
 
 启用通用 experience 时，RRSI 仅按已提交轮决议投影已存在的终态经验；父本 Validation 使用冻结轮计划引用的评测并核对快照身份。下轮候选可获得上一轮的经验，同一轮候选不因中断恢复而提前获得未决议的 sibling 经验。恢复幂等补齐经验与只读投影；摘要执行沿用运行截止时间与取消状态，停止后不启动新摘要，以事实回退保存记录。内置 rrsi_patch 只投递最近 40 条的身份、状态及 Validation 汇总，不投递任务输入、自由文本摘要、证据路径或 Test；未启用经验时提案保持原有输入。
 
-RRSI 最终 selected_version 为最后 incumbent；search.best_version 与 best_score 仅作观察。未选择 RRSI 的运行继续使用对应编排器的规则，不注入 RRSI 配置。实现入口为 library/algorithms/rrsi/orchestrator.py 与 library/algorithms/rrsi/operators/_rrsi.py，验证入口为 tests/system_tests/library/algorithms/rrsi/test_rrsi_runtime.py。
+RRSI 最终 selected_version 为最后 incumbent；search.best_version 与 best_score 仅作观察。未选择 RRSI 的运行继续使用对应编排器的规则，不注入 RRSI 配置。实现入口为 corsi/algorithm/rrsi/orchestrator.py 与 corsi/algorithm/rrsi/operators/_rrsi.py，验证入口为 tests/system_tests/algorithm/rrsi/test_rrsi_runtime.py。
 ## 7. 单协调者并发调度
 
 新运行保存 runtime_schema_version=1；旧运行的已保存 config 缺少该字段时沿用原调用结果恢复语义，不自动升级；包含旧 `loop.concurrency` 的历史归档在只读阅读视图中保持兼容读取。新运行的 `loop.scheduling` 采用三层渐进式配置（零配置 `{}` 自动由 cgroup/宿主机资源推导；意图层 `parallelism` / `profile` / `devices`；专家层 `quotas: {search, model, compute, exclusive}`、`clock_budget`、`max_staleness`），由 `resolve_scheduling_config` 与 `build_run_quota_scope` 解析为单次 `run_id` 隔离的四维正交配额 `RunQuotaScope`（`SearchFrontierQuota`、`ModelEndpointPool`、`ComputeSandboxPool`、`ExclusiveResourceQuota`），并配合单文件 `SqliteLedger` WAL 账本与 Fencing Token 持久化调度状态。非默认 `loop.scheduling` 纳入运行身份，续跑不能改变；批次覆盖只能降低 `SearchFrontierQuota`（`quotas.search.frontier`）上限。配置与编排入口由 S-21 维护。
 
 ### 7.1 派发与提交
 
-Coordinator 在同一个线程推进状态与四阶段生命周期（`Queued -> Acquiring -> Running -> Teardown`）及双时钟预算（`wall_deadline` / `working_limit`）。Kernel._stage_steps 先保存身份、固定 deadline 和执行开始事实，再交出 ExecutionRequest；外部工作在受管进程中并发，正式记录、校验、用量结算、候选生成和后处理均回到协调者线程串行执行。call 与 map 共用这一调度路径。待执行请求的窗口受 `SearchFrontierQuota`（`quotas.search.frontier`）限制，不能一次创建全部外部执行。
+Coordinator 在同一个线程推进状态与四阶段生命周期（`Queued -> Acquiring -> Running -> Teardown`）及双时钟预算（`wall_deadline` / `working_limit`）。`subprocess_exec.run_subprocess_steps` 先保存身份、固定 deadline 和执行开始事实，再交出 ExecutionRequest；外部工作在受管进程中并发，正式记录、校验、用量结算、候选生成和后处理均回到协调者线程串行执行。`compute`/`edit`、`map_ops` 与 `work_stream` 共用这一调度路径。待执行请求的窗口受 `SearchFrontierQuota`（`quotas.search.frontier`）限制，不能一次创建全部外部执行。
 
 ### 7.2 停止与恢复
 

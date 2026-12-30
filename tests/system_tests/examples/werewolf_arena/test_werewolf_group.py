@@ -9,11 +9,13 @@ import time
 
 import pytest
 
-from adapters.benchmarks.games.werewolf.context.game.game import LANES
-from adapters.targets.games.werewolf import Target as WerewolfTarget
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES
+from corsi.adapters.target.games.werewolf import Target as WerewolfTarget
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import normalize_recipe
 from examples.werewolf_arena.src.managed import SEED, project, recipe
+
+pytestmark = pytest.mark.replay_e2e
 
 
 @pytest.mark.usefixtures("local_component_checks")

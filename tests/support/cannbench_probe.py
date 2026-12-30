@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from adapters.benchmarks.cannbench.benchmark import CannBench
-from corsi.adapters.workers.agentic.benchmark_tools import ToolSession
+from corsi.adapters.benchmark.cannbench.benchmark import CannBench
+from corsi.adapters.worker.agentic.benchmark_tools import ToolSession
 from corsi.contracts.benchmark_tools import ToolContext
 from corsi.contracts.validation import InvalidOperatorOutput
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import inputs
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import inputs
 
 
 @pytest.fixture(name="session")
@@ -97,7 +97,14 @@ def check_delivery(service, files, policy="ablation"):
     receipts = [row for key, row in service.records.items() if key.endswith("-result")]
     parent = SimpleNamespace(files=service.original, snapshot_id="parent")
     delivered = SimpleNamespace(files=files, snapshot_id="parent" if files == service.original else "delivered")
-    ctx = SimpleNamespace(inputs={"benchmark_tool_receipts": receipts})
-    result = check_artifact(parent, delivered, None, None, ctx, validation=policy)
+    result = check_artifact(
+        parent,
+        delivered,
+        None,
+        None,
+        SimpleNamespace(),
+        validation=policy,
+        benchmark_tool_receipts=receipts,
+    )
     if not result.accepted:
         raise InvalidOperatorOutput(result.reason)

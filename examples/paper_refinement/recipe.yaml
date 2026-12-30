@@ -1,6 +1,6 @@
-schema_version: 1
 name: paper-artifact-refinement
 target:
+  kind: workspace
   source: seed
   include:
   - main.tex
@@ -10,7 +10,7 @@ target:
   - context/**
   exclude: []
   adapter:
-    module: adapters.targets.paper
+    module: corsi.adapters.target.paper
     name: PaperSnapshotTarget
     config:
       main: main.tex
@@ -27,15 +27,15 @@ worker:
       max_tokens: 32000
   provider: custom
   model_name: configured-model
-surface:
+scope:
   editable:
   - main.tex
   - sections/*.tex
-  observable:
+  readonly:
   - evidence/**
   - refs.bib
   - context/**
-  protected: []
+  no_access: []
 orchestrator:
   use: default
   config: {}
@@ -103,7 +103,7 @@ evaluation:
       max_tokens: 32000
       max_concurrency: 2
   pairwise:
-    module: adapters.benchmarks.paper.pairwise_evaluator
+    module: corsi.adapters.benchmark.paper.pairwise_evaluator
     name: PaperPairwiseEvaluator
   primary_metric: l1_composite
   repetitions: 1

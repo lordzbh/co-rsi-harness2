@@ -7,12 +7,12 @@ id: S-05-evaluation-engine
 modules:
 - evaluation
 files:
-- src/corsi/substrate/evaluation/evaluator.py
-- src/corsi/substrate/evaluation/evaluation_records.py
-- src/corsi/contracts/evaluation.py
-- src/corsi/kernel/evaluation/managed.py
-- src/corsi/kernel/runtime.py
-- library/algorithms/ace/reflection_grading.py
+- corsi/kernel/evaluation/evaluator.py
+- corsi/kernel/evaluation/evaluation_records.py
+- corsi/contracts/evaluation.py
+- corsi/kernel/evaluation/managed.py
+- corsi/kernel/runtime.py
+- corsi/algorithm/ace/reflection_grading.py
 - tests/unit_tests/substrate/test_evaluation_resume.py
 - tests/unit_tests/kernel/test_durable_concurrency_recovery.py
 ---
@@ -22,6 +22,10 @@ files:
 本规约定义快照评估、Train/Validation/Test 反馈边界、完整性与可比性、有限恢复及失败计分。Benchmark 定义任务和评分语义，Target 运行被评估对象，Evaluator 负责计划与报告。
 
 原生 Agent Target 可声明 `requires_usage=true`：成功输出要求明确完整的 token_usage，被终止而缺账单的调用记录未知。默认在 conditions 固定 require_all_graded=true，逐题成功方可 complete。显式 allow_failure_scores 的 Target 则固定 require_all_attempted=true：每项 graded 或 error 后可完成全题集处理；失败采用 Benchmark 固定 failure_scores，分母不缩小。cancelled/not_started 不称 complete；coverage 始终为 graded/planned。历史报告不补条件，两种条件都参与身份和可比性校验。执行失败与计量不完整分别记录，成功重试不抹除此前未知用量。
+
+启用 `score_on_model_call_budget` 时，评估条件保存这一例外。Target 确认单题共享调用额度耗尽、已派发请求完成结算且执行已清理后，提交非致命、不可重试的 `model_call_budget` 失败。该题使用 Benchmark 的固定失败分和全部计划项分母，保留错误、用量和实际判分覆盖率。其余项目继续执行。逐题身份、终态和回执有效时，这类失败计分满足评估完整性，并在接续评估时复用。其他失败沿用原条件与恢复规则。
+
+启用 `score_on_execution_timeout` 时，评估条件冻结单题执行超时的失败计分策略。Target 核对执行身份、超时、退出、资源清理和网关回执后，提交可重试、非致命的超时。Evaluator 用尽原重试额度后，将仍超时的题记为 `execution_timeout`，按 Benchmark 规则计分并继续下一题。实际判分覆盖率、重试和已知或未知用量分别保留。已完成的超时计分项进入接续评估的可复用集合，恢复仅重派其余符合条件的项。
 
 MiniAgent Gateway 将上游的 `content_filter` 和 `content_policy_violation` 记录为受信审计中的 `error_code`。允许失败计分的 Target 将这两类失败记为 `filtered`，单题直接按 Benchmark 的失败分计入汇总并继续处理其他题。缺少该分类的 HTTP 400 仍按配置错误处理。
 
@@ -49,6 +53,7 @@ Rollout 算子选择 Train 任务或申请复用已有反馈，底座校验后�
 
 已提交且覆盖不完整的正式 Test、受管 Train 或 AHE 最终选版 Validation 可显式接续。接续在同一运行中使用新评估 ID，并以 `recovered_from` 记录来源评估。来源和接续必须有相同的快照、分割、题序及完整评估条件。Test 以终态选中的快照为准。Train 还要求同一个非空轮次，且来源与接续都属于该轮次的受管评估。AHE Validation 接续限于最终选版提交前的原受管评估，执行关联沿用最终选版的无轮次身份。
 
+
 已正式评分的题复用原逐题事实、执行产物和评分引用，其余题才派发新的执行。原终态、失败记录及用量保留。复用评分无需重新派发或计量，接续终态按冻结题序覆盖完整题集。
 
 父子结果可比要求任务内容、判分规则、失败计分规则和影响被比较指标的运行条件一致。正确率比较需固定测试与执行限制；耗时比较还需固定相关硬件、并发和计时口径。一次 run 的正式 Validation 评估沿用固定设置，并在结果中关联这些设置。快照身份单独记录，不作为要求父子相同的比较条件。
@@ -68,7 +73,7 @@ Benchmark 定义指标名称、单位、优化方向、汇总规则及失败计�
 
 `TargetAdapter.execute(snapshot_id, task, timeout=...)` 返回输出、执行事实及可选用量；`Benchmark.grade(task, result, *, timeout)` 返回含单题分数及工件引用的 `TaskScore`。框架按准备结果的指标声明执行汇总。`Evaluator.evaluate(...)` 固定计划并调度，`operator_feedback(report)` 产生用途对应的反馈投影。适配器超时、错误分类与停止旧执行的责任随接口生效。
 
-定义入口：[evaluator.py](../../../src/corsi/substrate/evaluation/evaluator.py)、[evaluation_records.py](../../../src/corsi/substrate/evaluation/evaluation_records.py)、[evaluation.py](../../../src/corsi/contracts/evaluation.py)、[evaluation.py](../../../src/corsi/kernel/evaluation/managed.py)。
+定义入口：[evaluator.py](../../../corsi/kernel/evaluation/evaluator.py)、[evaluation_records.py](../../../corsi/kernel/evaluation/evaluation_records.py)、[evaluation.py](../../../corsi/contracts/evaluation.py)、[evaluation.py](../../../corsi/kernel/evaluation/managed.py)。
 
 ### 3.1 数据划分与反馈可见性
 
@@ -200,7 +205,7 @@ Rollout 算子退出并确认结束后释放其执行额度，后处理中的 Ta
 
 ## 8. ACE 派生题评分
 
-ACE 非零演进用算法内部的 `ACEReflectionBenchmark` 包装声明支持文本回答的无模型评分器。Recipe 以 `module/name` 绑定该包装，正式 Benchmark 注册表仅提供可独立选择的实现。原任务映射存为带摘要的私有引用，原始输入须完全一致。派生只允许 Train 使用固定反思前缀、反思文本和完整原题，保持其他字段不变。派生题的 `content_id` 接受原数据内容身份或前代派生题面哈希，输出继续绑定任务、内容和 repetition。仅在评分局部副本恢复原题身份。Validation/Test 禁止派生。篡改私有引用、改题、错配输出或越界为 fatal。Worker 无权读取私有映射。 [实现](../../../library/algorithms/ace/reflection_grading.py) · [评估设计](../designs/D-20261105-evaluation/design.md)
+ACE 非零演进用算法内部的 `ACEReflectionBenchmark` 包装声明支持文本回答的无模型评分器。Recipe 以 `module/name` 绑定该包装，正式 Benchmark 注册表仅提供可独立选择的实现。原任务映射存为带摘要的私有引用，原始输入须完全一致。派生只允许 Train 使用固定反思前缀、反思文本和完整原题，保持其他字段不变。派生题的 `content_id` 接受原数据内容身份或前代派生题面哈希，输出继续绑定任务、内容和 repetition。仅在评分局部副本恢复原题身份。Validation/Test 禁止派生。篡改私有引用、改题、错配输出或越界为 fatal。Worker 无权读取私有映射。 [实现](../../../corsi/algorithm/ace/reflection_grading.py) · [评估设计](../designs/D-20261105-evaluation/design.md)
 
 ## 通用共享 rollout 调度
 
@@ -227,3 +232,10 @@ OrchestrationRuntime.evaluate_many(requests, parallelism=N) 接收各自含 eval
 ## 可选 Benchmark 批次派发
 
 Benchmark 可通过 batch_dispatch_enabled(config) 声明批次派发，并由受管 plan_evaluations(requests) 交付与请求等长的 JSON 分配项，包含非负整数 wave、phase。框架在执行前归档冻结计划，按 wave/phase 顺序组织独立 evaluate，保留请求顺序与单项记录。evaluation_dispatch 经 runtime 交给具体 Benchmark，评分业务由适配器决定；未启用的 Benchmark 不增加规划调用。dispatch_group 可将同一对照的多个测量绑定成同一资源、不同阶段。计划恢复复用已有结果，不重查/改派已开始测量。
+
+
+## 组合评分用量回执
+
+TaskScore仍使用token_usage字段；除原有单模型回执外，可返回components数组，每项为唯一非空id及一个原有receipt，可选metering=gateway/external/none，最多32项、不嵌套。仅评分阶段允许组件回执。计量模式由冻结的评分声明决定，Hybrid 在准备时按 native 和 checks 分别冻结，子请求沿用所属组件的模式。回执中的 metering 仅用于核对，冲突时拒绝回执。执行阶段若收到组件回执，拒绝执行结果，按 Target 冻结模式保留已知用量并标记不完整。Evaluator校验组件回执，按每个provider/model分别记录，调用身份为原评分调用ID加component及组件ID，不再额外把汇总值记一笔账。原单回执的调用ID与行为保持兼容。组件内合法的role_usage随该组件原样传入UsageMeter，不作为额外总量再次入账。
+
+组件汇总仅供总量展示；已知计数与未知状态分别保留，缺失回执不能被解释成零调用。无效子计数使评分回执无效，但已能确认的其他计数保留在失败facts中。规范化回执可再次读取；恢复沿已有保存调用和用量幂等身份，不重复记录各组件。不同模型不得混为一个模型身份估价。

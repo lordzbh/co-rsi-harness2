@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.managed import plan_dispatch, plan_dispatch_steps
-from corsi.kernel.execution.supervisor import encode
 from corsi.kernel.runtime import Kernel
 
 
@@ -47,7 +47,7 @@ def test_recovery_reuses_frozen_plan_without_new_load_query():
 
     kernel = SimpleNamespace(
         benchmark=dict(
-            module="adapters.benchmarks.cannbench.benchmark",
+            module="corsi.adapters.benchmark.cannbench.benchmark",
             name="CannBench",
             config={"eval": {"device_selection": {"policy": "least_busy"}}},
         ),
@@ -90,7 +90,7 @@ def test_evaluator_binds_dispatch_to_target_and_benchmark(monkeypatch, dispatch)
     kernel = SimpleNamespace(target=target, benchmark=benchmark, executor=None, tasks=(), archive=None,
                              config={"primary_metric": "score"}, meter=None)
     bound_target, bound_benchmark = Kernel._evaluation_evaluator(kernel, evaluation_dispatch=dispatch)
-    for bound in (bound_target, bound_benchmark):
-        assert bound["runtime"].get("evaluation_dispatch") == dispatch
+    assert bound_target["runtime"].get("evaluation_dispatch") == dispatch
+    assert bound_benchmark["runtime"].get("evaluation_dispatch") == dispatch
     assert "evaluation_dispatch" not in target["runtime"]
     assert "evaluation_dispatch" not in benchmark["runtime"]

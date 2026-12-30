@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
+from corsi.adapters.benchmark.paper import latex
 from corsi.contracts.models import FileChange, SurfaceView
+from corsi.orchestration.operator.filter.task_function import TaskFunctionFilter
 from corsi.substrate.configuration import ConfigurationError
-from examples.paper_refinement.src import _paper_latex as latex
-from library.common.operators.filter.task_function import TaskFunctionFilter
 
 MAIN = """\\documentclass{article}
 \\usepackage{graphicx}
@@ -139,6 +139,9 @@ def test_normalize_config(tmp_path):
     assert decision.accepted and "build" not in json.loads(decision.reason)
     with pytest.raises(ConfigurationError):
         normalize({"compile": False, "compile_latex": True})
-    for bad in ({"max_diff_ratio": 1.5}, {"compile": "yes"}, {"image": 3}, {"nope": 1}):
-        with pytest.raises(ConfigurationError):
-            normalize(bad)
+
+
+@pytest.mark.parametrize("bad", [{"max_diff_ratio": 1.5}, {"compile": "yes"}, {"image": 3}, {"nope": 1}])
+def test_normalize_config_rejects_invalid_values(tmp_path, bad):
+    with pytest.raises(ConfigurationError):
+        TaskFunctionFilter.normalize_config(dict(function=FILTER, parameters=bad), base_dir=tmp_path)

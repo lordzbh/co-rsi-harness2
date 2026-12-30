@@ -7,9 +7,8 @@ id: D-20261124-host-runtime
 modules:
 - host-runtime
 files:
-- src/corsi/run/broker_environment.py
-- src/corsi/substrate/sandbox/local_broker.py
-- compose.yaml
+- corsi/harness/runtime/protocol.py
+- containers/liteagent.Dockerfile
 sources:
 - id: D-20261124-2216-corsi-host-runtime
   author: zhangzhongteng
@@ -32,15 +31,18 @@ sources:
 
 ```text
 ./
-├── src/corsi/
+├── corsi/
 │   ├── run/
 │   │   └── broker_environment.py  # 选择和准备 Broker 环境
 │   └── substrate/sandbox/
 │       └── local_broker.py  # 本地共享服务生命周期
-└── compose.yaml  # 容器部署入口
+└── containers/
+    └── liteagent.Dockerfile  # 可选 OCI 沙箱镜像定义
 ```
 
-[broker_environment.py](../../../../src/corsi/run/broker_environment.py) · [local_broker.py](../../../../src/corsi/substrate/sandbox/local_broker.py) · [compose.yaml](../../../../compose.yaml)
+> 注：旧版 `broker_environment.py`、`local_broker.py` 与 `compose.yaml` 已随统一 ACP 架构退役，当前宿主机与容器运行时生命周期统一由 `RuntimeProvider` 管理，可选 OCI 镜像由 `containers/liteagent.Dockerfile` 提供。
+
+[runtime/protocol.py](../../../../corsi/harness/runtime/protocol.py) · [acp.py](../../../../corsi/harness/transport/acp.py) · [liteagent.Dockerfile](../../../../containers/liteagent.Dockerfile)
 
 ## 机制与交接
 
@@ -54,6 +56,11 @@ Broker选择 --> 外部Broker
 ```
 
 Experiment 可以声明本机 Broker 的模型调用上限及产物目录来源。准备阶段将数据缓存子目录或源码环境中的产物目录解析为绝对路径，记录在运行目录，并将同一路径只读挂进 Broker。挂载声明参与本机 Broker 身份，已有无挂载声明的归档沿用原身份。需要独立模型协议的受管子评估通过自己的配方准备本机 Broker，模型和产物配置与父运行分开绑定。
+
+自动 Broker 在准备锁内登记共享文件锁，连接上下文退出时尝试独占。最后一位使用者核对身份、镜像和受认证的清理状态后，仅停止容器。保留容器、端口映射与状态卷供恢复使用。
+
+普通恢复先将当前配置解析为有效模型策略，并核对已记录的本机 Broker 身份。显式复用归档端点时，宿主验证私有策略，再按原网关和角色上游别名取回地址。只有替换后的完整策略仍匹配原身份，执行阶段才可重新连接原 Broker。策略读取和差异诊断留在可信宿主，命令报告只暴露差异类别。
+
 
 源码和 wheel 运行按平台及实际实现身份选择环境。共享服务通过本机互斥避免重复创建；取消只能清理本次拥有的资源。帮助、预览与报告不应启动付费模型任务。运行镜像与真实模型分别验证，源码可加载不代表所有后端环境已经可用。
 

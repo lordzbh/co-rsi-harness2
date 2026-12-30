@@ -7,17 +7,16 @@ id: D-20261125-harness-integration
 modules:
 - harness-integration
 files:
-- src/corsi/agents/registry.py
-- src/corsi/run/harness.py
-- src/corsi/adapters/targets/harness/agent.py
-- src/corsi/adapters/targets/harness/dispatch.py
-- src/corsi/adapters/shared/broker_task.py
-- src/corsi/adapters/shared/task_entry.py
-- src/corsi/substrate/sandbox/git_workspace.py
-- src/corsi/substrate/sandbox/task_workspace.py
-- src/corsi/agents/codex/runtime/run_agent.py
-- src/corsi/agents/jiuwenswarm/runtime/run_agent.py
-- src/corsi/agents/node_source.py
+- corsi/harness/registry.py
+- corsi/application/harness.py
+- corsi/adapters/target/agent.py
+- corsi/harness/transport/acp.py
+- corsi/adapters/target/sandbox_agent.py
+- corsi/adapters/shared/task_entry.py
+- corsi/substrate/sandbox/git_workspace.py
+- corsi/adapters/shared/task_workspace.py
+- corsi/harness/jiuwenswarm/runtime/run_agent.py
+- corsi/harness/node_source.py
 sources:
 - id: D-20261125-1040-official-harness-integration
   author: zhangzhongteng
@@ -134,7 +133,7 @@ Harness 通过显式注册把已选候选资源交给指定后端执行。设计
 每个后端在注册表关联资源声明、初始候选和 Target runner。以下用 Codex 的目标目录说明代码归属，只列接入时需要定位的文件。
 
 ```text
-src/corsi/
+corsi/
 ├── agents/
 │   ├── registry.py               按公开名称绑定角色、资源与入口
 │   └── codex/
@@ -158,7 +157,7 @@ adapters/
 └── workers/codex.py                 Codex Worker 入口
 ```
 
-例如评估修改过的 Codex 指令时，准备阶段用 `seed/AGENTS.md` 创建初始候选；评估阶段由框架展开选定快照，runner 从该快照装配 `AGENTS.md`。其他模块通过 runner 使用后端；`runtime/run_agent.py` 只负责 Codex 的 SDK 子进程。可选的 process 模块负责父进程的启动与监督。直接调用 SDK 或 CLI 的后端按自身启动方式组织文件。容器适配器解释 Target 与 Worker 操作，把候选资源、工作目录、工具限制及已核验的源码产物交给 runner。框架任务包及角色字段在适配器内消费，后端按收到的执行输入装配上游。[Harness 接入规范](../../../../src/corsi/agents/AGENTS.md)
+例如评估修改过的 Codex 指令时，准备阶段用 `seed/AGENTS.md` 创建初始候选；评估阶段由框架展开选定快照，runner 从该快照装配 `AGENTS.md`。其他模块通过 runner 使用后端；`runtime/run_agent.py` 只负责 Codex 的 SDK 子进程。可选的 process 模块负责父进程的启动与监督。直接调用 SDK 或 CLI 的后端按自身启动方式组织文件。容器适配器解释 Target 与 Worker 操作，把候选资源、工作目录、工具限制及已核验的源码产物交给 runner。框架任务包及角色字段在适配器内消费，后端按收到的执行输入装配上游。[Harness 接入规范](../../../../corsi/harness/AGENTS.md)
 
 ## 2 准备、运行与回收
 
@@ -167,7 +166,8 @@ adapters/
 3. runner 消费选中的 Prompt、Skill、插件或源码产物并返回答案、轨迹、用量及错误。可信网关记录实际调用，Benchmark 给分。Worker 的工作区、任务入口和写回独立于 Target。
 4. 恢复按冻结 Recipe、调用键、快照和产物身份复用事实。Task 与 Broker 负责截止时间、取消及资源回收。已登记产物缺失时停止恢复并要求找回原产物。
 
-装配、执行与资源检查的入口分别见[配方准备](../../../../src/corsi/run/harness.py)、[注册表](../../../../src/corsi/agents/registry.py)、[执行派发](../../../../src/corsi/adapters/targets/harness/dispatch.py)、[Task 入口](../../../../src/corsi/adapters/shared/task_entry.py)。
+装配、执行与资源检查的入口分别见[配方准备](../../../../corsi/application/harness.py)、[注册表](../../../../corsi/harness/registry.py)、[统一 Agent Target](../../../../corsi/adapters/target/agent.py)、[沙箱 Agent Target](../../../../corsi/adapters/target/sandbox_agent.py)、[ACP 传输](../../../../corsi/harness/transport/acp.py)、[Task 入口](../../../../corsi/adapters/shared/task_entry.py)（旧版 `corsi/adapters/target/harness/dispatch.py` 已退役）。
+
 
 ### 仓库补丁任务
 
@@ -190,6 +190,8 @@ LiteAgent Target 在隔离进程中加载选定快照的工具、Rail 和子 Age
 
 JiuwenSwarm 由可信 profile 选择原生运行条件。候选 YAML 可以在资源上限内选择系统指令和原生 Skill。准备阶段冻结所选文件和 profile，执行时核对原生 SDK 实际收到的提示，保证被评分的配置与冻结配置一致。
 
+SWE-bench 的 `swebench_resources` 仍走单 Agent `agent.work.normal` 与 Process CLI `--run-json`。`swebench_predefined_team` 在候选根目录放入冻结 `team.yaml`，要求 `team_mode: predefined`、`dispatch_mode: scheduled`、`bootstrap_mode: framework`，花名册固定为 Planner 领导、Editor 与 Reviewer。runner 把该花名册写入本次运行配置的 `modes.team`，并把各成员的 `enable_read_image_multimodal` 固定为关闭，避免团队路径在 auto 模式下发出读图探测；权限默认拒绝，只放行文件工具和冻结花名册所需的团队协作工具，并启动 `runtime/run_team.py`。该入口汇总用量时优先采用累计 `chat.usage_summary`，没有累计摘要时按每次 `chat.usage_metadata` 求和。该入口按请求里的 `max_turns` 统计 `chat.usage_metadata`，超过预算即以 `TURN_LIMIT_EXCEEDED` 结束，不把该上限交给上游 Leader 的 `max_iterations`。该入口把本题 git 工作区登记为 work 项目后创建 `team.work.normal` 会话并发送一轮查询，继续输出既有 JSONL。团队运行失败时把异常写入运行日志；协议保留交互拒绝、流未完成和步数超限的具体消息，未知异常只给出通用失败提示。默认 Process CLI 项目会丢掉聊天请求里的 `project_dir`，不登记则成员只能写团队工作区。演进只改共享提示词和修复 Skill；`team.yaml` 对 Worker 隐藏。任务策略仍声明 `workspace.mode: agent.work.normal`，团队路径由候选是否包含合法 `team.yaml` 决定。已有团队 `agent.yaml` 保持原工具声明；缺少该文件时按候选 Skill 目录补写后再绑定 Skill。`run_team.py` 在立即退出前再次核对模块来源，失败则以非零码结束。
+
 ### 3.2 源码构建与恢复
 
 上游优先使用官方稳定发行。没有稳定标签时使用官方 RC，升级时建立新的冻结基线。四类源码由显式 `corsi agent setup` 准备固定上游和仓外环境。新候选使用 `codex/`、`jiuwenswarm/`、`dsh/` 或 `pi/`，保留上游相对路径、源码增删和可执行位，排除私有状态、依赖及构建缓存。源码和外围资源随同一快照选取。历史 `project/` 路径在读取边界兼容，历史仅含源码的候选继续使用对应外围种子。已声明 Prompt 但缺少外围文件的候选直接失败。构建键关联来源、环境及有效源码身份，Broker 核对发布回执并只读挂载，Task 再核对产物。Pi、DSH 及 JiuwenSwarm 的独立发布身份用于发现挂载产物及回执同时丢失。可核验的已有产物按后端规则补录相应身份或回执。
@@ -205,6 +207,8 @@ JiuwenSwarm 由可信 profile 选择原生运行条件。候选 YAML 可以在�
 ## 恢复时的所有权与发布身份
 
 Worker 按受管运行、阶段、算子绑定和作用域管理原生会话。启用会话后，算子每轮仍提交当前父本对应的任务，Worker 校验旧会话身份并刷新工作区。Broker 检查点绑定外层执行身份，归档中的执行结果决定下一轮是否保留该检查点。
+
+源码 AHE 的工作区协议由宿主保存编辑状态，Worker 的只读 `ask` 只返回下一轮待执行的动作。算子可以沿用同一请求重新派发已确认的单次上游 HTTP 502，受管模型能力保存两次回执并独立计量。整个 Optimize 共用一次重发额度，确保编辑轮数、候选提交和阶段截止时间仍由原调用控制。
 
 首次会话同步失败只有在派发前、目录所有权与设备号/inode 未变时才允许有限回收；未知非空目录或已经派发的会话不能自动清空重建。源码产物的发布身份独立于公开归档和回执保存，才能识别两者同时丢失或被替换，恢复应补回原文件而非静默重建。Jiuwen 的模型、首 Token 与空闲超时从当前运行预算派生，避免隐藏的常量上限早于公开时限；失败后没有 provider 用量仍保持未知。详见 [S-15](../../specs/S-15-agent-components.md) 与 [S-19](../../specs/S-19-agentic-mutator.md)。
 
@@ -243,7 +247,7 @@ Worker 按受管运行、阶段、算子绑定和作用域管理原生会话。�
 
 ## 本地与外部环境的 Target 模板
 
-`src/corsi/adapters/targets/base.py` 提供可选的 `SnapshotTarget` 基类，统一物化
+`corsi/adapters/target/base.py` 提供可选的 `SnapshotTarget` 基类，统一物化
 子类选定的父本资源，并将准备后剩余的超时交给 `run_candidate`。子类负责本地执行
 或外部桥接的调用、取消和终态确认；基类不提供远端停止证明或 OS 隔离。已有 Target
 协议与六阶段接口不变。临时父本目录结束后清理，正式产物与远端恢复证据须先持久化。
@@ -254,7 +258,7 @@ Worker 按受管运行、阶段、算子绑定和作用域管理原生会话。�
 Benchmark 明确投影的公开反馈才进入 Diagnose。旧配置绑定不变；已冻结运行不切换
 实现身份，使用变更后的实现时新建运行。
 
-本地执行子类 `src/corsi/adapters/targets/command.py:LocalCommandTarget` 在候选目录内
+本地执行子类 `corsi/adapters/target/command.py:LocalCommandTarget` 在候选目录内
 通过共享 `ProcessRun` 启动命令，以标准输入交接题目 JSON，标准输出作为文本结果。
 标准错误、输出与执行终态另存持久化工件；非零退出及已确认结束的超时保留失败状态，
 清理未确认继续抛出 `ExecutionUncertain`。该子类不提供文件系统隔离或模型用量推断。
@@ -263,7 +267,7 @@ Benchmark 明确投影的公开反馈才进入 Diagnose。旧配置绑定不变�
 ## 原生执行子类与历史入口
 
 公共 `Target` 定义准备配置、绑定运行和执行接口。`LocalTarget` 位于
-`src/corsi/adapters/targets/local.py`，承接原 `AgentTarget` 的完整实现，保留候选校验、
+`corsi/adapters/target/local.py`，承接原 `AgentTarget` 的完整实现，保留候选校验、
 Harness 派发、模型与工具配置、宿主或 Broker 执行、用量校验、重试反馈和结果发布。
 新生成的 Harness Recipe 默认绑定该类；`harness.agent.AgentTarget` 作为同一实现的
 兼容入口，旧补丁点和派生类继续使用相同模块依赖。Local 表示原生流程，不限定必须
@@ -273,19 +277,15 @@ Harness 派发、模型与工具配置、宿主或 Broker 执行、用量校验�
 可继承它；`LocalCommandTarget` 是可选命令执行器，不承担原生 Harness 流程。
 Broker 选择、Scope Filter 绑定和冻结迁移的 Target 比较同时识别新旧原生入口。
 
-## AppWorld 交互 Harness
+## 通用 `resources` Profile 与 `target.seed` 覆盖
 
-`appworld` 的资源声明、候选准备、执行循环和工具桥集中在 `src/corsi/agents/appworld/`。
-它复用 LiteAgent 的候选加载、可信模型网关和用量记录，仅开放 prompt 与 skill 资源；
-工具、运行时和 Agent 配置固定。它不提供编辑 Worker，Experiment 显式选择独立 Worker。
+为避免在公共 Harness 中增加 Benchmark 专属 Profile（如旧 `spreadsheetbench`、`polyglot`），实验级初始资源与可演进范围统一通过通用机制表达：
 
-`adapters/targets/appworld.py:AppWorldTarget` 继承 `LocalTarget`，只补充已准备任务的
-公开数据交接，以及绑定 snapshot/task/content/repetition 的数据库状态校验和发布。
-Benchmark 持有隐藏测试，在独立进程中评分；具体数据与评分职责见
-[Benchmark 设计](../D-20261105-benchmark-integration/design.md#appworld-交互环境)。
-公共 Target、Worker 与 Benchmark 接口保持不变。
+- **LiteAgent 通用 `resources` Profile**：允许宿主机模式演进 `prompt` 与 `skill`，不要求绑定容器镜像；与 JiuwenSwarm 的 `resources` Profile 保持一致，收窄范围由 Recipe `target.components` 声明。
+- **`target.seed` 初始资源覆盖**：`target.kind: agent` 支持声明实验级 `seed` 目录（相对配置来源解析，不追加到 `sources` 列表）。准备阶段先经 `collect_seed_overlay()` 按当前 `profile` 上限（而非整个后端上限）校验路径安全性、拒绝符号链接/越界/保护路径覆盖及未注册 `seed_sync` 的后端，仅允许 `prompt`/`skill` 类别，并在 `plan_experiment()` 中冻结 `seed_checksums`；`apply_seed_overlay()` 核对摘要一致后覆盖到已物化的后端目录并调用 `Harness.seed_sync` 钩子同步配置（LiteAgent 与 JiuwenSwarm）。
 
-所有任务复用固定版本环境镜像。当前支持 Linux/WSL 宿主或外层实验容器；每次任务
-建立独立环境进程、临时目录和数据库，沿用受管进程终止与回收证明。每题不单独启动
-容器，官方远程环境服务和 Broker Task 入口不在当前支持范围。正常交互结束但没有
-最终文字仍导出状态评分，模型调用和设施错误继续作为失败记录。
+## `LocalTarget` 托管交互式环境
+
+`LocalTarget` 支持 `execution.workspace.kind == "interactive_env"` 且 `execution.result.kind == "env_artifacts"` 的宿主机执行（容器执行在 `load_experiment()` 与 `LocalTarget.validate_execution_spec()` 均显式拒绝）。它通过 `corsi/harness/liteagent/runtime/env_tools.py` 将 Benchmark 提供的 loopback `/call` 工具端点注入 LiteAgent 运行时的 `runtime_tools`（HTTP 400 返回给模型，连接失败/超时/非 200 抛出 `EnvironmentChannelError` 立即中止并返回致命 `EnvironmentInfrastructureError`），同时开启 `allow_no_final_text` 使真正耗尽轮次（`max_turns_reached`）在交互任务中正常收尾并交由 `env.finish()` 导出产物。
+
+原专属 Harness `alfworld`、`appworld` 以及 `corsi/adapters/target/{alfworld,appworld}.py` 已移除；在 `corsi.harness.registry.harness()` 中继续引用旧名称会返回明确迁移错误，引导改用 `backend: liteagent` 与 `interactive_env` 协议。具体协议与评分职责见[Benchmark 设计](../D-20261105-benchmark-integration/design.md#交互式环境契约interactive_env--env_artifacts)。

@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from corsi.kernel.execution.supervisor import ExecutionUncertain, ProcessExecutor
+from corsi.kernel.dispatch.worker import ExecutionUncertain, ProcessExecutor
 from tests.unit_tests.kernel.runtime_scenarios import spec
 
 
@@ -25,6 +25,49 @@ def running(pid):
             return False
     result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True)
     return bool(result.stdout.strip()) and not result.stdout.strip().startswith("Z")
+
+
+class OfflinePolicyProbe:
+    @staticmethod
+    def current():
+        from corsi.substrate.process.offline import is_offline
+
+        return is_offline()
+
+
+def test_managed_process_uses_its_own_runs_offline_policy(tmp_path, monkeypatch):
+    from corsi.substrate.process.offline import OFFLINE_ENV, offline_policy
+
+    monkeypatch.delenv(OFFLINE_ENV, raising=False)
+    with offline_policy(True):
+        offline = ProcessExecutor(tmp_path / "offline")
+    online = ProcessExecutor(tmp_path / "online")
+    probe = dict(module=__name__, name="OfflinePolicyProbe")
+    with offline_policy(True):
+        assert online.execute("policy", probe, "current", [], timeout=10)["value"] is False
+    assert offline.execute("policy", probe, "current", [], timeout=10)["value"] is True
+
+
+class StoreProbe:
+    @staticmethod
+    def current():
+        import os
+
+        return os.environ.get("CORSI_TEST_ARTIFACTS")
+
+
+def test_executor_uses_artifact_binding_captured_at_creation(tmp_path, monkeypatch):
+    from corsi.substrate.process.environment import bind_environment
+
+    name = "CORSI_TEST_ARTIFACTS"
+    monkeypatch.setenv(name, "host")
+    with bind_environment({name: "run-a"}):
+        executor = ProcessExecutor(tmp_path / "a")
+    with bind_environment({name: None}):
+        hidden = ProcessExecutor(tmp_path / "b")
+    probe = dict(module=__name__, name="StoreProbe")
+    assert executor.execute("store", probe, "current", [], timeout=10)["value"] == "run-a"
+    assert hidden.execute("store", probe, "current", [], timeout=10)["value"] is None
 
 
 @pytest.mark.parametrize("delay,status", [(60, "timeout"), (0, "completed")])
@@ -68,7 +111,7 @@ def test_wire_codec_escapes_tags_and_preserves_legacy_bytes():
     import base64
     import os
 
-    from corsi.kernel.execution.supervisor import decode, encode
+    from corsi.kernel.dispatch.worker import decode, encode
 
     value = {"$type": "Task", "$bytes": "literal", "$tuple": [1], "nested": {"$map": 4}}
     assert decode(encode(value)) == value
@@ -113,28 +156,31 @@ def test_invalid_new_proof_is_not_treated_as_legacy(current_execution_copy):
     assert not (finished.parent / "termination-recheck.json").exists()
 
 
-def test_signal_permission_error_requires_complete_empty_observation(monkeypatch):
+@pytest.mark.parametrize(
+    ("complete", "zombie", "allowed"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_signal_permission_error_requires_complete_empty_observation(monkeypatch, complete, zombie, allowed):
     from types import SimpleNamespace
 
-    import corsi.kernel.execution.supervisor as execution
+    import corsi.substrate.execution.supervisor as execution
 
     def denied(*args):
         raise PermissionError("Group is not signalable")
 
     monkeypatch.setattr(execution.os, "killpg", denied)
-    for complete, zombie, allowed in ((True, True, True), (True, False, False), (False, True, False)):
-        monkeypatch.setattr(
-            execution,
-            "ProcessProbe",
-            lambda _c=complete, _z=zombie: SimpleNamespace(
-                observe=lambda groups: dict(complete=_c, members=[dict(pid=123, zombie=_z)])
-            ),
-        )
-        if allowed:
+    monkeypatch.setattr(
+        execution,
+        "ProcessProbe",
+        lambda _c=complete, _z=zombie: SimpleNamespace(
+            observe=lambda groups: dict(complete=_c, members=[dict(pid=123, zombie=_z)])
+        ),
+    )
+    if allowed:
+        execution._kill_group(123)
+    else:
+        with pytest.raises(PermissionError):
             execution._kill_group(123)
-        else:
-            with pytest.raises(PermissionError):
-                execution._kill_group(123)
 
 
 def test_confirm_empty_handles_signal_exit_race_and_live_denial(monkeypatch):
@@ -177,7 +223,7 @@ def test_large_shared_views_use_one_compressed_verified_buffer():
     import json
 
     from corsi.contracts.models import ScopeView
-    from corsi.kernel.execution.supervisor import decode, encode
+    from corsi.kernel.dispatch.worker import decode, encode
 
     knowledge = b"immutable SDK knowledge\n" * 100000
     source = (

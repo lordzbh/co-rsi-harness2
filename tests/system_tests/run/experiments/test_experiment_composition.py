@@ -7,8 +7,8 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from corsi.agents.registry import HARNESSES
-from corsi.run.experiment_run import execute
+from corsi.application.experiment_run import execute
+from corsi.harness.registry import HARNESSES
 from tests.support.liteagent_http import provider
 from tests.support.liteagent_search import offline_scene as offline_scene
 from tests.support.synthetic_dataset import install_synthetic_dataset, set_offline_models
@@ -24,7 +24,7 @@ def test_workspace_baseline_completes_and_resumes_without_replaying_test(tmp_pat
         "liteagent",
         replace(
             HARNESSES["liteagent"],
-            target="tests.unit_tests.agents.liteagent.local_execution:LocalMethodTarget",
+            target="tests.unit_tests.harness.liteagent.local_execution:LocalMethodTarget",
         ),
     )
     install_synthetic_dataset(monkeypatch, "searchqa")
@@ -71,16 +71,14 @@ def test_workspace_baseline_completes_and_resumes_without_replaying_test(tmp_pat
 def test_zero_attempt_ahe_runs_only_frozen_test(tmp_path, monkeypatch):
     document = configuration(
         method="ahe",
-        mode="evolution",
+        mode="baseline",
         dataset="sampled",
         overrides={
-            "benchmark": {"config": {"counts": {"train": 1, "val": 1, "test": 1}}},
-            "loop": {"max_attempts": 0},
+            "evaluation": {"benchmark": {"config": {"counts": {"train": 1, "val": 1, "test": 1}}}},
         },
     )
     # The selected evaluation mode never loads an unused Worker.
-    document["agent"]["worker"] = {"backend": "absent-worker"}
-    document["recipe"] = "absent-method.yaml"  # The legacy converter discards this unused reference.
+    document["worker"] = {"backend": "absent-worker"}
     path = tmp_path / "evaluation.yaml"
     write_single_config(path, document)
     root = tmp_path / "evaluation"

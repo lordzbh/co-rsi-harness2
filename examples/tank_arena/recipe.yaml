@@ -1,13 +1,13 @@
-schema_version: 1
 name: tank-four-directions
 target:
+  kind: workspace
   source: seed
-  context: ../../adapters/benchmarks/games/tank/context
+  context: ../../corsi/adapters/benchmark/games/tank/context
   include:
   - agents/**
   - context/**
   adapter:
-    module: adapters.targets.games.tank
+    module: corsi.adapters.target.games.tank
     name: Target
 scope:
   editable:
@@ -21,19 +21,12 @@ orchestrator:
     optimization_workers: 4
     rollout_workers: 4
     persistent_sessions: false
-    seed: 0
     evaluation_seed: 17
     showcase: true
     report_train: true
   operators:
-    select:
-      use: greedy_best
-    rollout:
-      use: full_or_random_sampler
-    diagnose:
-      use: raw_passthrough
     optimize:
-      module: library.common.operators.optimize.private_artifact
+      module: corsi.orchestration.operator.optimize.private_artifact
       name: PrivateArtifactAgent
       config:
         timeout: 1900
@@ -41,7 +34,7 @@ orchestrator:
         uid_base: 21000
         benchmark_tools: [practice]
         session_service:
-          module: adapters.targets.games.tank
+          module: corsi.adapters.target.games.tank
           name: PracticeService
           config:
             max_calls: 32

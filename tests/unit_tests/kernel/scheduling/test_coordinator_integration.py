@@ -12,9 +12,11 @@ import pytest
 
 from corsi.adapters.shared.resource_probes import AscendNpuProbe
 from corsi.contracts.benchmark import AdapterError, Task
+from corsi.kernel.dispatch.worker import ExecutionFailed
+from corsi.kernel.evaluation.evaluator import Evaluator, Recovery
 from corsi.kernel.evaluation.managed import ManagedEvaluation
-from corsi.kernel.execution.supervisor import ExecutionFailed
 from corsi.kernel.scheduling import (
+    CallBatch,
     CancelToken,
     ClockBudget,
     Coordinator,
@@ -25,7 +27,6 @@ from corsi.kernel.scheduling import (
     build_run_quota_scope,
     resolve_scheduling_config,
 )
-from corsi.substrate.evaluation.evaluator import Evaluator, Recovery
 from corsi.substrate.execution import ExecutionDriver, ExecutionHandle
 from corsi.substrate.leasing import ResourceRequest, SqliteLedger, SqliteResourceLeaseManager
 from tests.support.benchmark import evaluation_prepared
@@ -586,10 +587,13 @@ def test_coordinator_unacquired_and_double_model_release_safety() -> None:
 
 
 def test_kernel_and_evaluator_retry_policy_blocks_compilation_error_and_records_dlq(tmp_path: Path) -> None:
+    from corsi.contracts.models import OperatorContext
+    from corsi.orchestration.subprocess_exec import execute_read_subprocess_steps
     from tests.unit_tests.kernel.runtime_scenarios import make_kernel
 
-    # 1. Kernel._stage_steps blocks CompilationError even when retryable=True and records DLQ.
-    kernel, root = make_kernel(tmp_path / "k-retry", max_retries=2)
+    # 1. subprocess_exec blocks CompilationError even when retryable=True and records DLQ.
+    kernel, _root = make_kernel(tmp_path / "k-retry", max_retries=2)
+    kernel.operators["diagnose"]["retry_safe"] = True
     dispatched: list[str] = []
 
     def fake_iterate(execution_id, operator, method, args, **kwargs):
@@ -607,7 +611,19 @@ def test_kernel_and_evaluator_retry_policy_blocks_compilation_error_and_records_
     try:
         with pytest.raises(ExecutionFailed):
             kernel.coordinator.run_calls(
-                [lambda: kernel._stage_steps("attempt-0", "diagnose", (root, None, {"config": {}}), lambda v: v)]
+                [
+                    lambda: execute_read_subprocess_steps(
+                        kernel,
+                        "attempt-0:diagnose",
+                        kernel.operators["diagnose"],
+                        method="diagnose",
+                        request=None,
+                        ctx=OperatorContext(call_id="attempt-0:diagnose"),
+                        role="diagnose",
+                        slot="diagnose",
+                        timeout_s=30.0,
+                    )
+                ]
             )
         assert len(dispatched) == 1
         dlq = kernel.scheduling_ledger.list_dead_letters(kernel.archive.run_id)
@@ -737,3 +753,145 @@ def test_kernel_startup_reconciles_stale_unfinished_ledger_executions(tmp_path: 
         assert ledger.get_execution("queued-exec-2")["state"] == "Cancelled"
     finally:
         kernel.close()
+
+
+def test_shutdown_closes_nested_calls_once_and_remains_idempotent() -> None:
+    coord = Coordinator(None)
+    driver = ScriptedDriver()
+
+    def child():
+        yield ExecutionRequest(("pending-child",), {}, driver=driver)
+
+    def parent():
+        yield CallBatch([child], 1)
+
+    def ready():
+        if False:
+            yield
+        return "ready"
+
+    pending = coord.submit("parent", parent)
+    done = coord.submit("ready", ready)
+    assert coord.wait_any((done,)).result() == "ready"
+    assert not pending.done()
+    # Shutdown snapshots include both the parent and its nested child. Closing
+    # the parent first must not release the child twice in the later callback.
+    coord.close()
+    assert pending.done()
+    with pytest.raises(CancelledError):
+        pending.result()
+    coord.require_idle()
+    coord.close()
+
+
+def test_coordinator_drain_keeps_cancel_token_open_for_follow_up_calls() -> None:
+    coord = Coordinator(None)
+    driver = ScriptedDriver()
+
+    def pending_call():
+        yield ExecutionRequest(("pending-work",), {}, driver=driver)
+
+    def ready():
+        if False:
+            yield
+        return "ready"
+
+    pending = coord.submit("pending", pending_call)
+    coord.tick()
+    assert not pending.done()
+
+    coord.drain()
+    assert pending.done()
+    with pytest.raises(CancelledError):
+        pending.result()
+    assert coord.calls == {}
+    assert coord.executions == []
+    assert not coord.cancel_token.is_cancelled
+    assert not coord.cancellation_requested()
+
+    assert coord.run_calls([ready]) == ("ready",)
+
+    coord.close()
+    assert coord.cancel_token.is_cancelled is True
+    assert coord.cancel_token.reason == "coordinator_closed"
+
+
+def test_coordinator_non_driver_executor_strips_scheduler_metadata_kwargs(tmp_path: Path) -> None:
+    """ManagedEvaluation attaches `model_endpoint` (and callers may attach `resource_request`)
+    to `ExecutionRequest.kwargs`; non-driver `executor.iterate` must receive only supervisor kwargs."""
+    from types import SimpleNamespace
+
+    captured_calls: list[tuple[tuple, dict]] = []
+
+    class StrictSupervisorExecutor:
+        def iterate(
+            self,
+            execution_id,
+            spec,
+            method,
+            args,
+            *,
+            timeout,
+            deadline=None,
+            kwargs=None,
+            cancelled=None,
+            environment=None,
+        ):
+            captured_calls.append(
+                (
+                    (execution_id, spec, method, tuple(args)),
+                    {
+                        "timeout": timeout,
+                        "deadline": deadline,
+                        "kwargs": kwargs,
+                        "has_cancelled": callable(cancelled),
+                        "environment": environment,
+                    },
+                )
+            )
+            if False:
+                yield
+            return {"status": "completed", "output": "ok"}
+
+    single_card_free = """
+| 0 | Ascend950DT | OK | 500 60 0 / 0 |
+|   |             | NA | 0 0 / 0 100 / 86016 |
+"""
+    probe = AscendNpuProbe(runner=lambda: single_card_free, uid_lookup=lambda pid: 99999)
+    ledger = SqliteLedger(tmp_path / "nondriver-lease.sqlite3")
+    manager = SqliteResourceLeaseManager(ledger, probes={"ascend_npu": probe})
+    cfg = resolve_scheduling_config(
+        {
+            "quotas": {
+                "search": {"frontier": 2},
+                "model": {"target_limit": 1, "aimd_enabled": True},
+                "compute": {"slots": 2},
+                "exclusive": {"devices": ["0"]},
+            }
+        }
+    )
+    scope = build_run_quota_scope("run-nondriver", cfg, lease_manager=manager, probes={"ascend_npu": probe})
+    fake_kernel = SimpleNamespace(executor=StrictSupervisorExecutor(), stop_reason=lambda: None)
+    coord = Coordinator(fake_kernel, quota_scope=scope, ledger=ledger)
+
+    req = ExecutionRequest(
+        ("exec-nondriver-1", {"module": "m", "name": "T"}, "execute", ["snap-1", "task-1"]),
+        {
+            "timeout": 30.0,
+            "deadline": 130.0,
+            "kwargs": {"timeout": 30.0},
+            "model_endpoint": ("openai", "https://ep.example/v1", "target"),
+            "resource_request": ResourceRequest(domain="ascend_npu", count=1),
+        },
+    )
+    handle = coord.submit("nondriver", lambda: (yield req))
+    while not handle.done():
+        coord.tick()
+    assert handle.result() == {"status": "completed", "output": "ok"}
+    assert len(captured_calls) == 1
+    call_args, call_kw = captured_calls[0]
+    assert call_args[0] == "exec-nondriver-1"
+    assert call_kw["timeout"] == 30.0
+    assert call_kw["environment"] == {"CORSI_ASSIGNED_DEVICES": "0"}
+    assert coord.lifecycles["exec-nondriver-1"].stage == ExecutionStage.COMPLETED
+    coord.close()

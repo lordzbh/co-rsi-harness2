@@ -6,14 +6,17 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.contracts.models import DiagnosisReport, OperatorContext
+from corsi.contracts.models import DiagnosisReport
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.assembly import create_run, resume_run
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.benchmark import prepare_benchmark
 from tests.support.recipe import make_config
 from tests.support.recipe_components import Benchmark
+
+pytestmark = pytest.mark.replay_e2e
 
 
 class SearchBenchmark(Benchmark):
@@ -72,17 +75,16 @@ class Orchestrator:
                     for source_id in sources
                 ]
             )
-            mutation = rt.call(
-                rt.operators.optimize,
-                key=f"{attempt}:optimize",
-                stage_input=dict(
-                    attempt=attempt,
-                    parent=parent,
-                    diagnosis=DiagnosisReport(parent, summary),
-                    ctx=OperatorContext(call_id=attempt),
-                    history=(),
-                ),
+            cand_snap, _receipt = rt.edit(
+                f"{attempt}:optimize",
+                parent,
+                rt.operator_spec("optimize"),
+                request=DiagnosisReport(parent, summary),
+                origin_parent_id=parent,
+                slot="optimize",
             )
+            diff = rt.state.diff(cand_snap.snapshot_id, against=parent)
+            mutation = {"snapshot_id": cand_snap.snapshot_id, "diff": encode(diff.files)}
             rt.record_candidate(
                 attempt, parent, mutation, initial, additional_sources=source_attempts, reference_evaluations=references
             )
@@ -142,7 +144,7 @@ class Orchestrator:
 
 
 def test_actual_search_decisions_resume_and_read_in_report(tmp_path, monkeypatch):
-    from library.common.orchestrators import BUILTINS
+    from corsi.orchestration.orchestrator import BUILTINS
 
     monkeypatch.setitem(BUILTINS, "candidate-search-test", __name__)
     config = make_config(tmp_path)

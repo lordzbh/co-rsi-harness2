@@ -8,7 +8,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from corsi.adapters.benchmarks.pinned_data import digest, encode
+from corsi.adapters.benchmark.pinned_data import digest, encode
 from corsi.contracts.benchmark import AdapterError, Task, metric, prepared_benchmark
 from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict
@@ -89,9 +89,6 @@ class ReferenceAnswerBenchmark:
 
     @classmethod
     def resolve_config(cls, config, *, base_dir):
-        from corsi.compatibility import SPLITS, aliases
-
-        config = aliases(config, SPLITS)
         result = fields(config, {"test": None}, required=("train", "val"))
         for split in ("train", "val", "test"):
             value = result[split]

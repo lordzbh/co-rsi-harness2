@@ -10,6 +10,7 @@ import tarfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
@@ -17,11 +18,18 @@ from corsi.substrate.sandbox.backends.docker_backend import (
     DockerSandboxBackend,
     build_hardened_host_config,
     confirm_container_absent,
+    kill_container_and_confirm,
     verify_docker_runtime,
 )
-from corsi.substrate.sandbox.backends.protocol import SandboxSpec, SandboxUnavailableError
+from corsi.substrate.sandbox.backends.protocol import (
+    CapacityProbeCapable,
+    SandboxSpec,
+    SandboxUnavailableError,
+    SnapshotCapable,
+)
 from corsi.substrate.sandbox.docker_api import DockerError
 from corsi.substrate.telemetry.observation_stream import ObservationStream
+from tests.support.sandbox_backend_contract import run_backend_contract_suite
 
 
 def _frame(channel: int, payload: bytes) -> bytes:
@@ -40,6 +48,8 @@ class _MockDockerEngine:
         exec_stderr: bytes = b"",
         keep_container_on_delete: bool = False,
         copy_out_archive: bytes | None = None,
+        fail_on_info: bool = False,
+        running_containers: list[dict[str, Any]] | None = None,
     ) -> None:
         self.runtimes = {"runc": {"path": "runc"}} if runtimes is None else runtimes
         self.version = {"Version": "26.1.0", "ApiVersion": "1.45"} if version is None else version
@@ -49,29 +59,59 @@ class _MockDockerEngine:
         self.exec_stderr = exec_stderr
         self.keep_container_on_delete = keep_container_on_delete
         self.copy_out_archive = copy_out_archive
+        self.fail_on_info = fail_on_info
+        self.running_containers = running_containers
 
         self.calls: list[tuple[str, str, Any]] = []
         self.containers: dict[str, dict[str, Any]] = {}
+        self.container_files: dict[str, dict[str, bytes]] = {}
+        self.image_files: dict[str, dict[str, bytes]] = {}
+        self.images: dict[str, dict[str, Any]] = {}
+        self.networks: dict[str, dict[str, Any]] = {"bridge": {}, "none": {}, "host": {}}
         self.execs: dict[str, dict[str, Any]] = {}
         self.copied_in: list[tuple[str, bytes]] = []
+        self.request_timeouts: list[float | None] = []
 
-    def json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def json(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         self.calls.append((method, path, body))
         if method == "GET" and path == "/info":
-            return {"Runtimes": self.runtimes}
+            if self.fail_on_info:
+                raise OSError("docker daemon unreachable")
+            return {
+                "Runtimes": self.runtimes,
+                "NCPU": 8,
+                "MemTotal": 16 * 1024 * 1024 * 1024,
+                "Name": "worker-01",
+            }
         if method == "GET" and path == "/version":
             return self.version
+        if method == "GET" and path.startswith("/containers/json"):
+            if self.running_containers is not None:
+                return list(self.running_containers)
+            return [{"Id": cid} for cid, c in self.containers.items() if c.get("Running")]
+        if method == "GET" and path.startswith("/networks/"):
+            net_name = path.split("/networks/", 1)[1]
+            if net_name not in self.networks:
+                raise DockerError(404)
+            return self.networks[net_name]
+        if method == "POST" and path == "/networks/create":
+            assert isinstance(body, dict) and "Name" in body
+            self.networks[str(body["Name"])] = dict(body)
+            return {"Id": f"net-{len(self.networks)}"}
         if method == "POST" and path.startswith("/containers/create"):
             cid = f"cid-{len(self.containers) + 1}"
             self.containers[cid] = {"Id": cid, "Config": body, "Running": False}
+            img = (body or {}).get("Image")
+            self.container_files[cid] = dict(self.image_files.get(str(img), {}))
             return {"Id": cid}
         if method == "POST" and path.endswith("/start") and path.startswith("/containers/"):
             cid = path.split("/")[2]
             self.containers[cid]["Running"] = True
             return {}
         if method == "POST" and path.endswith("/exec") and path.startswith("/containers/"):
+            cid = path.split("/")[2]
             eid = f"eid-{len(self.execs) + 1}"
-            self.execs[eid] = {"Id": eid, "Cfg": body}
+            self.execs[eid] = {"Id": eid, "ContainerId": cid, "Cfg": body}
             return {"Id": eid}
         if method == "GET" and path.startswith("/exec/") and path.endswith("/json"):
             return {"ExitCode": self.exec_exit_code, "Running": False}
@@ -80,6 +120,20 @@ class _MockDockerEngine:
             if cid not in self.containers:
                 raise DockerError(404)
             return self.containers[cid]
+        if method == "POST" and path.startswith("/commit?"):
+            query = path.split("?", 1)[1]
+            params = dict(item.split("=", 1) for item in query.split("&") if "=" in item)
+            snap_ref = f"{params['repo']}:{params['tag']}"
+            snap_id = f"sha256:snap-{len(self.images) + 1}"
+            self.images[snap_ref] = {"Id": snap_id, "Body": body}
+            cid = unquote(params.get("container", ""))
+            self.image_files[snap_ref] = dict(self.container_files.get(cid, {}))
+            return {"Id": snap_id}
+        if method == "POST" and path.endswith("/kill"):
+            cid = path.split("/")[2]
+            if cid not in self.containers:
+                raise DockerError(404)
+            return {}
         raise AssertionError(f"Unexpected json call: {method} {path}")
 
     def request(
@@ -89,24 +143,64 @@ class _MockDockerEngine:
         body: bytes | dict[str, Any] | None = None,
         *,
         archive: bool = False,
+        timeout: float | None = None,
     ) -> bytes:
         self.calls.append((method, path, body))
+        self.request_timeouts.append(timeout)
         if method == "PUT" and "/archive" in path:
             assert archive is True
             assert isinstance(body, bytes)
             self.copied_in.append((path, body))
+            cid = path.split("/")[2]
+            target_map = self.container_files.setdefault(cid, {})
+            try:
+                with tarfile.open(fileobj=io.BytesIO(body), mode="r:*") as tf:
+                    for member in tf:
+                        if member.isfile():
+                            fobj = tf.extractfile(member)
+                            assert fobj is not None
+                            target_map[member.name.lstrip("./")] = fobj.read()
+            except tarfile.TarError:
+                pass
             return b""
         if method == "POST" and path.startswith("/exec/") and path.endswith("/start"):
             if self.exec_delay > 0:
                 time.sleep(self.exec_delay)
+            eid = path.split("/")[2]
+            exec_rec = self.execs.get(eid) or {}
+            cid = str(exec_rec.get("ContainerId") or "")
+            cmd = list((exec_rec.get("Cfg") or {}).get("Cmd") or ())
+            if cid and "in/probe.txt" in self.container_files.get(cid, {}) and "out/hello.txt" in " ".join(cmd):
+                self.container_files[cid]["out/hello.txt"] = self.container_files[cid]["in/probe.txt"]
             return _frame(1, self.exec_stdout) + _frame(2, self.exec_stderr)
         if method == "GET" and "/archive" in path:
-            assert self.copy_out_archive is not None
-            return self.copy_out_archive
+            if self.copy_out_archive is not None:
+                return self.copy_out_archive
+            cid = path.split("/")[2]
+            parsed = urlsplit(path)
+            req_path = unquote(parse_qs(parsed.query).get("path", [""])[0])
+            rel = req_path.split("/workspace/", 1)[-1].lstrip("/")
+            data = self.container_files.get(cid, {}).get(rel)
+            if data is None:
+                raise DockerError(404)
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                info = tarfile.TarInfo(Path(rel).name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            return buf.getvalue()
+        if method == "DELETE" and path.startswith("/images/"):
+            ref = unquote(path.split("/images/", 1)[1].split("?")[0])
+            if ref not in self.images:
+                raise DockerError(404)
+            self.images.pop(ref, None)
+            self.image_files.pop(ref, None)
+            return b""
         if method == "DELETE" and path.startswith("/containers/"):
             cid = path.split("/")[2].split("?")[0]
             if not self.keep_container_on_delete:
                 self.containers.pop(cid, None)
+                self.container_files.pop(cid, None)
             return b""
         raise AssertionError(f"Unexpected request call: {method} {path}")
 
@@ -130,12 +224,13 @@ def test_preflight_runc_vs_runsc_and_zero_fallback() -> None:
     runc_only = _MockDockerEngine(runtimes={"runc": {"path": "runc"}})
     backend = DockerSandboxBackend(engine=runc_only)
     asyncio.run(backend.preflight("runc"))
-    caps = backend.resource_capabilities()
+    caps = backend.capabilities()
     assert caps.backend_type == "docker_runc"
     assert caps.isolation_level == "runc"
-    assert caps.supports_offline_nic_removal is True
+    assert caps.supports_offline_nic_removal is False
     assert caps.supports_cgroup_v2_memory_current is True
-    assert caps.supports_snapshot_resume is False
+    assert caps.supports_snapshot_resume is True
+    assert isinstance(backend, SnapshotCapable)
 
     # Missing runsc MUST raise SandboxUnavailableError with ZERO fallback to runc
     with pytest.raises(SandboxUnavailableError, match="runsc"):
@@ -150,7 +245,7 @@ def test_preflight_runc_vs_runsc_and_zero_fallback() -> None:
     with_runsc = _MockDockerEngine(runtimes={"runc": {"path": "runc"}, "runsc": {"path": "/usr/bin/runsc"}})
     strong_backend = DockerSandboxBackend(engine=with_runsc)
     asyncio.run(strong_backend.preflight("runsc"))
-    assert strong_backend.resource_capabilities().backend_type == "docker_runsc"
+    assert strong_backend.capabilities().backend_type == "docker_runsc"
 
     # verify_exec_probe failure raises SandboxUnavailableError
     failing_probe = DockerSandboxBackend(engine=with_runsc, verify_exec_probe=lambda _lvl: False)
@@ -183,7 +278,29 @@ def test_create_container_security_config_runc_vs_runsc() -> None:
     host2 = engine.containers["cid-2"]["Config"]["HostConfig"]
     assert host2["Runtime"] == "runsc"
     assert host2["NetworkMode"] != "none"
+    assert host2["Mounts"] == [{"Type": "volume", "Target": "/tmp/workspace"}]
     assert h1 != h2
+
+    from corsi.substrate.sandbox.backends.docker_backend import _inject_egress_spec_env
+
+    egress_env: dict[str, str] = {}
+    _inject_egress_spec_env(
+        egress_env,
+        SandboxSpec(
+            run_id="r",
+            execution_id="e",
+            role="target",
+            isolation_level="runc",
+            network_mode="egress-gateway",
+            cpu_quota_cores=1,
+            memory_limit_bytes=64 * 1024 * 1024,
+            pids_limit=32,
+            egress_endpoint="http://127.0.0.1:18080/",
+            egress_token="lease-tok",
+        ),
+    )
+    assert egress_env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:18080"
+    assert egress_env["ANTHROPIC_API_KEY"] == "lease-tok"
 
     # trusted_mounts (SB-P4) and copy_in validation
     mounted_backend = DockerSandboxBackend(
@@ -194,8 +311,19 @@ def test_create_container_security_config_runc_vs_runsc() -> None:
     assert engine.containers["cid-3"]["Config"]["HostConfig"]["Mounts"] == [
         {"Type": "bind", "Source": "/opt/readonly", "Target": "/opt/readonly", "ReadOnly": True}
     ]
+
+    ws_mounted_backend = DockerSandboxBackend(
+        engine=engine,
+        trusted_mounts=[{"Type": "bind", "Source": "/host/ws", "Target": "/tmp/workspace", "ReadOnly": False}],
+    )
+    asyncio.run(ws_mounted_backend.create(_make_spec("runsc")))
+    assert engine.containers["cid-4"]["Config"]["HostConfig"]["Mounts"] == [
+        {"Type": "bind", "Source": "/host/ws", "Target": "/tmp/workspace", "ReadOnly": False}
+    ]
     asyncio.run(mounted_backend.copy_in(h3, b"tar-bytes", "/tmp/workspace"))
     assert engine.copied_in[-1][0] == "/containers/cid-3/archive?path=/tmp/workspace"
+    assert "corsi-egress" in engine.networks
+    assert ("POST", "/networks/create", {"Name": "corsi-egress", "Driver": "bridge", "CheckDuplicate": True}) in engine.calls
     with pytest.raises(ValueError, match="canonical absolute POSIX"):
         asyncio.run(mounted_backend.copy_in(h3, b"tar-bytes", "relative/path"))
     with pytest.raises(ValueError, match="canonical absolute POSIX"):
@@ -310,3 +438,259 @@ def test_shared_docker_helpers() -> None:
     assert confirm_container_absent(runc_engine, "missing-cid") is True
     runc_engine.containers["present-cid"] = {"Id": "present-cid"}
     assert confirm_container_absent(runc_engine, "present-cid") is False
+
+
+@pytest.mark.unit
+def test_kill_container_and_confirm_treats_missing_container_as_gone() -> None:
+    engine = _MockDockerEngine()
+    # Both the kill POST and the confirmation GET report 404 for a missing container.
+    assert kill_container_and_confirm(engine, "absent-cid") is True
+    assert ("POST", "/containers/absent-cid/kill", None) in engine.calls
+
+
+@pytest.mark.unit
+def test_kill_container_and_confirm_tolerates_kill_404() -> None:
+    class _KillGoneEngine:
+        def json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+            if method == "POST" and path.endswith("/kill"):
+                raise DockerError(404)
+            if method == "GET" and path.endswith("/json"):
+                return {"State": {"Running": False}}
+            raise AssertionError(f"Unexpected json call: {method} {path}")
+
+    assert kill_container_and_confirm(_KillGoneEngine(), "cid") is True  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+def test_kill_container_and_confirm_propagates_kill_errors_other_than_404() -> None:
+    class _KillBrokenEngine:
+        def json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+            if method == "POST" and path.endswith("/kill"):
+                raise DockerError(500)
+            raise AssertionError(f"Unexpected json call: {method} {path}")
+
+    with pytest.raises(DockerError) as exc_info:
+        kill_container_and_confirm(_KillBrokenEngine(), "cid")  # type: ignore[arg-type]
+    assert exc_info.value.status == 500
+
+
+@pytest.mark.unit
+def test_kill_container_and_confirm_propagates_unexpected_get_errors() -> None:
+    class _BrokenEngine:
+        def json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+            if method == "POST" and path.endswith("/kill"):
+                return {}
+            raise DockerError(500)
+
+    with pytest.raises(DockerError) as exc_info:
+        kill_container_and_confirm(_BrokenEngine(), "cid")  # type: ignore[arg-type]
+    assert exc_info.value.status == 500
+
+
+@pytest.mark.unit
+def test_relative_copy_out_normalization_and_kill_anchor() -> None:
+    def _tar_bytes(entries: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as archive:
+            for name, content in entries.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                info.mode = 0o644
+                archive.addfile(info, io.BytesIO(content))
+        return buf.getvalue()
+
+    class _CopyOutEngine(_MockDockerEngine):
+        def request(
+            self,
+            method: str,
+            path: str,
+            body: bytes | dict[str, Any] | None = None,
+            *,
+            archive: bool = False,
+            timeout: float | None = None,
+        ) -> bytes:
+            if method == "GET" and "/archive?path=/workspace/logs/verifier/reward.txt" in path:
+                self.calls.append((method, path, body))
+                return _tar_bytes({"reward.txt": b"1.0\n"})
+            if method == "GET" and "/archive?path=/logs/verifier/reward.txt" in path:
+                self.calls.append((method, path, body))
+                return _tar_bytes({"reward.txt": b"1.0\n"})
+            if method == "GET" and "/archive?path=/workspace/." in path:
+                self.calls.append((method, path, body))
+                return _tar_bytes({"workspace/answer.txt": b"hello\n", "workspace/logs/out.txt": b"ok"})
+            return super().request(method, path, body, archive=archive, timeout=timeout)
+
+    engine = _CopyOutEngine()
+    backend = DockerSandboxBackend(engine=engine)
+    spec = SandboxSpec(
+        run_id="r-copy",
+        execution_id="e-copy",
+        role="verifier",
+        isolation_level="runc",
+        network_mode="no-network",
+        cpu_quota_cores=1,
+        memory_limit_bytes=512 * 1024 * 1024,
+        pids_limit=64,
+        working_dir="/workspace",
+    )
+    hid = asyncio.run(backend.create(spec))
+
+    reward_tar, _ = asyncio.run(backend.copy_out(hid, ["logs/verifier/reward.txt"]))
+    with tarfile.open(fileobj=io.BytesIO(reward_tar), mode="r:*") as tf:
+        assert [m.name for m in tf] == ["logs/verifier/reward.txt"]
+        assert tf.extractfile("logs/verifier/reward.txt").read() == b"1.0\n"
+
+    abs_reward_tar, _ = asyncio.run(backend.copy_out(hid, ["/logs/verifier/reward.txt"]))
+    with tarfile.open(fileobj=io.BytesIO(abs_reward_tar), mode="r:*") as tf:
+        assert [m.name for m in tf] == ["logs/verifier/reward.txt"]
+        assert tf.extractfile("logs/verifier/reward.txt").read() == b"1.0\n"
+
+    with pytest.raises(ValueError, match="Invalid copy_out path"):
+        asyncio.run(backend.copy_out(hid, ["/logs/../etc/passwd"]))
+
+    dot_tar, _ = asyncio.run(backend.copy_out(hid, ["."]))
+    with tarfile.open(fileobj=io.BytesIO(dot_tar), mode="r:*") as tf:
+        assert sorted(m.name for m in tf) == ["answer.txt", "logs/out.txt"]
+
+    asyncio.run(backend.exec(hid, ["/bin/echo", "ok"], command_id="cmd-timeout", timeout_sec=12.0))
+    assert engine.request_timeouts[-1] == 14.0
+
+    snap_ref = asyncio.run(backend.snapshot(hid))
+    assert snap_ref.startswith("corsi-snap:snap-")
+    assert snap_ref in engine.images
+    with pytest.raises(ValueError, match="no-network"):
+        asyncio.run(backend.create_offline_from_snapshot(snap_ref, _make_spec(network="egress-gateway")))
+    with pytest.raises(ValueError, match="egress"):
+        asyncio.run(
+            backend.create_offline_from_snapshot(
+                snap_ref,
+                SandboxSpec(
+                    run_id="r-copy",
+                    execution_id="e-snap-bad-ep",
+                    role="verifier",
+                    isolation_level="runc",
+                    network_mode="no-network",
+                    egress_endpoint="http://127.0.0.1:9999",
+                    cpu_quota_cores=1,
+                    memory_limit_bytes=256 * 1024 * 1024,
+                    pids_limit=64,
+                ),
+            )
+        )
+    snap_hid = asyncio.run(
+        backend.create_offline_from_snapshot(
+            snap_ref,
+            SandboxSpec(
+                run_id="r-copy",
+                execution_id="e-snap-b",
+                role="verifier",
+                isolation_level="runc",
+                network_mode="no-network",
+                cpu_quota_cores=1,
+                memory_limit_bytes=256 * 1024 * 1024,
+                pids_limit=64,
+            ),
+        )
+    )
+    snap_cid = [c["Id"] for c in engine.containers.values() if c["Config"]["Image"] == snap_ref][0]
+    assert engine.containers[snap_cid]["Config"]["HostConfig"]["NetworkMode"] == "none"
+    assert asyncio.run(backend.destroy(snap_hid)) is True
+    assert asyncio.run(backend.delete_snapshot(snap_ref)) is True
+    assert asyncio.run(backend.delete_snapshot(snap_ref)) is False
+
+
+def test_docker_backend_probe_capacity_and_contract_suite() -> None:
+    engine = _MockDockerEngine(running_containers=[{"Id": "c1"}, {"Id": "c2"}])
+    backend = DockerSandboxBackend(engine=engine, default_level="runc")
+    assert isinstance(backend, CapacityProbeCapable)
+    cap = asyncio.run(backend.probe_capacity())
+    assert cap.backend_type == "docker_runc"
+    assert cap.available_cpu_cores == 8.0
+    assert cap.available_memory_bytes == 16 * 1024 * 1024 * 1024
+    assert cap.active_executions == 2
+    assert cap.node_id == "worker-01"
+    assert cap.healthy is True
+
+    run_backend_contract_suite(backend, image="python:3.11.5-slim")
+
+    failing = DockerSandboxBackend(engine=_MockDockerEngine(fail_on_info=True))
+    with pytest.raises(SandboxUnavailableError, match="capacity probe failed"):
+        asyncio.run(failing.probe_capacity())
+
+
+@pytest.mark.unit
+def test_docker_backend_create_clears_image_entrypoint() -> None:
+    engine = _MockDockerEngine()
+    backend = DockerSandboxBackend(engine=engine, image="corsi-runtime-framework:verify", default_level="runc")
+    hid = asyncio.run(backend.create(_make_spec()))
+    try:
+        created_cfg = [body for method, path, body in engine.calls if method == "POST" and "/containers/create" in path]
+        assert len(created_cfg) == 1
+        assert created_cfg[0]["Entrypoint"] == []
+        assert created_cfg[0]["Cmd"] == ["sleep", "infinity"]
+    finally:
+        asyncio.run(backend.destroy(hid))
+
+
+@pytest.mark.unit
+def test_docker_backend_tool_mount_validation_and_readonly_bind_mount(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="absolute directory"):
+        DockerSandboxBackend(engine=_MockDockerEngine(), tool_mount="relative/path")
+    with pytest.raises(ValueError, match="existing directory"):
+        DockerSandboxBackend(engine=_MockDockerEngine(), tool_mount=tmp_path / "missing")
+    file_path = tmp_path / "tool.bin"
+    file_path.write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="existing directory"):
+        DockerSandboxBackend(engine=_MockDockerEngine(), tool_mount=file_path)
+
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    with pytest.raises(ValueError, match="Duplicate mount"):
+        DockerSandboxBackend(
+            engine=_MockDockerEngine(),
+            tool_mount=tools_dir,
+            trusted_mounts=[{"Type": "bind", "Source": str(tools_dir), "Target": "/opt/corsi-harness"}],
+        )
+
+    engine = _MockDockerEngine()
+    backend = DockerSandboxBackend(engine=engine, default_level="runc", tool_mount=tools_dir)
+    hid = asyncio.run(backend.create(_make_spec()))
+    try:
+        created_cfg = [body for method, path, body in engine.calls if method == "POST" and "/containers/create" in path]
+        assert len(created_cfg) == 1
+        mounts = created_cfg[0]["HostConfig"]["Mounts"]
+        assert {
+            "Type": "bind",
+            "Source": str(tools_dir.resolve()),
+            "Target": "/opt/corsi-harness",
+            "ReadOnly": True,
+        } in mounts
+
+        asyncio.run(backend.exec(hid, ["my-agent", "--acp"], command_id="cmd-tm", timeout_sec=5.0))
+        exec_cfg = list(engine.execs.values())[-1]["Cfg"]
+        assert exec_cfg["Cmd"][:2] == ["/bin/sh", "-c"]
+        assert "/opt/corsi-harness/bin:/opt/corsi-harness${PATH:+:$PATH}" in exec_cfg["Cmd"][2]
+        assert exec_cfg["Cmd"][3:] == ["--", "my-agent", "--acp"]
+
+        captured_spawn: dict[str, Any] = {}
+
+        class _FakeStream:
+            async def close(self) -> None:
+                return None
+
+        async def _fake_spawn(spec: Any, **_kwargs: Any) -> _FakeStream:
+            captured_spawn["command"] = spec.command
+            return _FakeStream()
+
+        import corsi.substrate.sandbox.backends.docker_backend as docker_backend_mod
+
+        monkeypatch.setattr(docker_backend_mod.SubprocessStdioStream, "spawn", _fake_spawn)
+        stream = asyncio.run(backend.open_stdio(hid, ["my-agent", "--acp"]))
+        asyncio.run(stream.close())
+        shell_cmd = captured_spawn["command"][-1]
+        assert "export PATH='/opt/corsi-harness/bin:/opt/corsi-harness'\"${PATH:+:$PATH}\"" in shell_cmd
+    finally:
+        asyncio.run(backend.destroy(hid))

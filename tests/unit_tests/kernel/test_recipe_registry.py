@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from corsi.kernel.recipe import RecipeError, load_recipe, normalize_recipe
-from corsi.kernel.registry import OperatorRegistry, builtin_registry
+from corsi.orchestration.registry import OperatorRegistry, builtin_registry
 
 
 def test_short_and_explicit_yaml_and_python_are_equivalent(recipe_config, tmp_path, request):
@@ -37,12 +37,9 @@ def test_short_and_explicit_yaml_and_python_are_equivalent(recipe_config, tmp_pa
     assert not (tmp_path / "model.jsonl").exists()
 
 
-def test_bad_references_fail_before_component_execution(recipe_config, tmp_path, monkeypatch):
-    def unexpected_executor(*args, **kwargs):
-        raise AssertionError("Invalid references must fail before component checks")
-
-    monkeypatch.setattr("corsi.kernel.recipe.ProcessExecutor", unexpected_executor)
-    for reference, path in (
+@pytest.mark.parametrize(
+    ("reference", "path"),
+    [
         ({"use": "unknown"}, "use"),
         ({"use": "simple_hillclimb_gate"}, "use"),
         ({"use": None}, "use"),
@@ -53,12 +50,18 @@ def test_bad_references_fail_before_component_execution(recipe_config, tmp_path,
         ({"use": "greedy_best", "config": []}, "config"),
         ({"name": "greedy_best"}, "module"),
         ({"module": "", "name": "GreedyBest"}, "module"),
-    ):
-        cfg = copy.deepcopy(recipe_config)
-        cfg["orchestrator"]["operators"]["select"] = reference
-        with pytest.raises(RecipeError) as raised:
-            normalize_recipe(cfg, base_dir=tmp_path)
-        assert [error["path"] for error in raised.value.errors] == [f"orchestrator.operators.select.{path}"]
+    ],
+)
+def test_bad_references_fail_before_component_execution(recipe_config, tmp_path, monkeypatch, reference, path):
+    def unexpected_executor(*args, **kwargs):
+        raise AssertionError("Invalid references must fail before component checks")
+
+    monkeypatch.setattr("corsi.kernel.recipe.ProcessExecutor", unexpected_executor)
+    cfg = copy.deepcopy(recipe_config)
+    cfg["orchestrator"]["operators"]["select"] = reference
+    with pytest.raises(RecipeError) as raised:
+        normalize_recipe(cfg, base_dir=tmp_path)
+    assert [error["path"] for error in raised.value.errors] == [f"orchestrator.operators.select.{path}"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["seed"]
 
 
@@ -68,24 +71,24 @@ def test_custom_registry_is_not_implicitly_merged(recipe_config, tmp_path):
         normalize_recipe(recipe_config, base_dir=tmp_path, registry=OperatorRegistry())
 
 
-def test_shorthand_is_only_for_operators(recipe_config, tmp_path):
+@pytest.mark.parametrize("location", ["target", "benchmark", "client"])
+def test_shorthand_is_only_for_operators(recipe_config, tmp_path, location):
     """An operator short name cannot select a component from another registry."""
-    for location in ("target", "benchmark", "client"):
-        cfg = copy.deepcopy(recipe_config)
-        parent, key = {
-            "target": (cfg["target"], "adapter"),
-            "benchmark": (cfg["evaluation"], "benchmark"),
-            "client": (cfg["worker"], "client"),
-        }[location]
-        parent[key] = {"use": "greedy_best"}
-        error_path, reason = {
-            "target": ("target.adapter.use", "Unknown field"),
-            "benchmark": ("evaluation.benchmark", "Unknown registered benchmark: greedy_best"),
-            "client": ("worker.client.use", "Unknown field"),
-        }[location]
-        with pytest.raises(RecipeError, match=reason) as raised:
-            normalize_recipe(cfg, base_dir=tmp_path)
-        assert [error["path"] for error in raised.value.errors] == [error_path]
+    cfg = copy.deepcopy(recipe_config)
+    parent, key = {
+        "target": (cfg["target"], "adapter"),
+        "benchmark": (cfg["evaluation"], "benchmark"),
+        "client": (cfg["worker"], "client"),
+    }[location]
+    parent[key] = {"use": "greedy_best"}
+    error_path, reason = {
+        "target": ("target.adapter.use", "Unknown field"),
+        "benchmark": ("evaluation.benchmark", "Unknown registered benchmark: greedy_best"),
+        "client": ("worker.client.use", "Unknown field"),
+    }[location]
+    with pytest.raises(RecipeError, match=reason) as raised:
+        normalize_recipe(cfg, base_dir=tmp_path)
+    assert [error["path"] for error in raised.value.errors] == [error_path]
 
 
 @pytest.mark.parametrize(
@@ -119,14 +122,14 @@ def test_registration_does_not_bypass_component_checks(
 
 @pytest.mark.usefixtures("configuration_checks")
 def test_continuous_session_fragment_is_explicit_and_not_retry_safe(recipe_config, tmp_path):
-    from tests.unit_tests.adapters.workers.continuous_session.session_inputs import recipe_with_continuous_session
+    from tests.unit_tests.adapters.worker.continuous_session.session_inputs import recipe_with_continuous_session
 
     value = recipe_with_continuous_session(recipe_config, tmp_path)
     path = tmp_path / "recipe.yaml"
     path.write_text(yaml.safe_dump(value))
     resolved = load_recipe(path)
     binding = resolved.config["orchestrator"]["operators"]["optimize"]
-    assert binding["module"] == "library.common.operators.optimize.agentic_mutator"
+    assert binding["module"] == "corsi.orchestration.operator.optimize.agentic_mutator"
     assert binding["name"] == "AgenticMutator"
     assert binding["config"]["session"]["backend"] == "jiuwenswarm"
     assert resolved.implementations["orchestrator.operators.optimize"]["retry_safe"] is False
@@ -136,7 +139,7 @@ def test_continuous_session_fragment_is_explicit_and_not_retry_safe(recipe_confi
 
     registry = builtin_registry()
     entry = registry.resolve("optimize", "agentic_mutator")
-    assert entry.module == "library.common.operators.optimize.agentic_mutator"
+    assert entry.module == "corsi.orchestration.operator.optimize.agentic_mutator"
     assert entry.implementation == "AgenticMutator"
     with pytest.raises(ValueError):
         registry.resolve("optimize", "continuous_session_mutator")

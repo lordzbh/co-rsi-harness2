@@ -28,7 +28,8 @@ pytestmark = [
 ]
 
 
-def wait_for(check, timeout=70):
+# Docker Desktop can spend more than a minute mounting and preparing the fixture.
+def wait_for(check, timeout=180 if os.name == "nt" else 70):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         result = check()
@@ -38,7 +39,7 @@ def wait_for(check, timeout=70):
     raise AssertionError("Lab/Docker did not reach the expected state before timeout")
 
 
-def test_concurrent_interrupt_resume_and_cold_gateway_view(tmp_path, monkeypatch):
+def test_concurrent_interrupt_resume_and_cold_gateway_view(tmp_path_factory, monkeypatch):
     executable = shutil.which("docker")
     if executable is None:
         pytest.fail("CORSI_LAB_TEST_IMAGE is set but the Docker CLI was not found")
@@ -49,17 +50,14 @@ def test_concurrent_interrupt_resume_and_cold_gateway_view(tmp_path, monkeypatch
     spec.loader.exec_module(api)
     core = api.load_core()
     monkeypatch.setattr(core, "resolve_env_file", lambda root, payload=None: None)
-    root = tmp_path / "platform"
-    root.mkdir()
-    for name in ("src", "config", "adapters"):
-        (root / name).symlink_to(PROJECT / name, target_is_directory=True)
-    shutil.copytree(PROJECT / "library", root / "library", ignore=shutil.ignore_patterns("__pycache__"))
+    root = tmp_path_factory.mktemp("lab")
+    shutil.copytree(PROJECT / "corsi", root / "corsi", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(
         Path(__file__).with_name("docker_acceptance_components.py"),
-        root / "library/rsi_lab_acceptance.py",
+        root / "corsi/orchestration/rsi_lab_acceptance.py",
     )
-    with (root / "library/common/orchestrators/__init__.py").open("a") as stream:
-        stream.write('\nBUILTINS["lab_acceptance"] = "library.rsi_lab_acceptance"\n')
+    with (root / "corsi/orchestration/orchestrator/__init__.py").open("a") as stream:
+        stream.write('\nBUILTINS["lab_acceptance"] = "corsi.orchestration.rsi_lab_acceptance"\n')
     (root / "examples").mkdir()
     shutil.copy(
         PROJECT / "tests/fixtures/experiment-profiles/searchqa-smoke.yaml",
@@ -70,7 +68,7 @@ def test_concurrent_interrupt_resume_and_cold_gateway_view(tmp_path, monkeypatch
     inputs = run_root / "input"
     inputs.mkdir(parents=True)
     config = make_config(inputs)
-    module = "library.rsi_lab_acceptance"
+    module = "corsi.orchestration.rsi_lab_acceptance"
     config["target"]["adapter"] = dict(module=module, name="Target")
     config["evaluation"]["benchmark"] = dict(module=module, name="Benchmark")
     config["worker"] = dict(client=dict(module=module, name="OfflineModel"), provider="test", model_name="offline-lab")
@@ -125,6 +123,8 @@ spec=importlib.util.spec_from_file_location('cold_lab',sys.argv[1])
 api=importlib.util.module_from_spec(spec); spec.loader.exec_module(api)
 print(json.dumps(api.dispatch('GET','/api/run',body=dict(root=sys.argv[2],name=sys.argv[3]))))
 """
+        # Hand the temporary workspace to the cold Gateway, just as on server shutdown.
+        api.load_ownership().release_all()
         cold = subprocess.run(
             [
                 sys.executable,
@@ -138,7 +138,10 @@ print(json.dumps(api.dispatch('GET','/api/run',body=dict(root=sys.argv[2],name=s
             text=True,
             check=True,
         )
-        assert json.loads(cold.stdout)["execution"] == dict(status="running", source="container")
+        cold_detail = json.loads(cold.stdout)
+        assert cold_detail["success"], cold_detail
+        assert cold_detail["execution"] == dict(status="running", source="container")
+        core.claim_workspace(root)
         subprocess.run(
             [
                 docker,
@@ -162,7 +165,7 @@ print(json.dumps(api.dispatch('GET','/api/run',body=dict(root=sys.argv[2],name=s
         assert completed["result"]["reason"] == "attempt_limit"
         assert call_result("A") == first_a
         invocations = [
-            json.loads(line)["marker"] for line in (run_root / "controls/invocations.jsonl").read_text().splitlines()
+            path.read_text(encoding="utf-8") for path in (run_root / "controls").glob("invocation-*")
         ]
         assert invocations.count("A") == 1 and invocations.count("B") == 2
         report = subprocess.run(

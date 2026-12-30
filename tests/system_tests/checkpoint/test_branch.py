@@ -5,13 +5,15 @@ from collections import Counter
 
 import pytest
 
-from corsi.checkpoint import branch, catalog
 from corsi.kernel.assembly import create_run, resume_run
-from corsi.kernel.execution.supervisor import decode
+from corsi.kernel.checkpoint import branch, catalog
+from corsi.kernel.dispatch.worker import decode
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from corsi.orchestration.runtime import OrchestrationRuntime
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
 from tests.support.recipe import resolve
 from tests.unit_tests.cli.commands import contents
+
+pytestmark = pytest.mark.replay_e2e
 
 
 def build_batch_source(recipe_config, tmp_path, *, rounds, candidates, workspace_edit=False):
@@ -31,7 +33,7 @@ def build_batch_source(recipe_config, tmp_path, *, rounds, candidates, workspace
 
 @pytest.mark.usefixtures("direct_evaluation")
 def test_round_and_candidate_import_copy_only_selected_history(recipe_config, tmp_path):
-    from corsi.substrate.reporting import read_report
+    from corsi.report.reporting import read_report
 
     source = build_batch_source(recipe_config, tmp_path, rounds=2, candidates=2)
     result = read_report(source)
@@ -206,7 +208,11 @@ def test_same_binding_reuse_regrade_and_reject_changes_on_reopen(recipe_config, 
     assert len(pool) == 2
     point = dict(source_run_id=listed["source_run_id"], checkpoint_id="round:1")
     before = contents(source)
-    for revision in ("compatible-upgrade", "changed-target", "changed-conditions"):
+    for revision in (  # test-lint: allow-loop (branches one source run across sequential revisions sharing prepare.log)
+        "compatible-upgrade",
+        "changed-target",
+        "changed-conditions",
+    ):
         monkeypatch.setenv("CORSI_TEST_GRADER_REVISION", revision)
         output = tmp_path / revision
         created = branch.create(source, output, selection=point, overrides={"loop": {"max_attempts": 2}})

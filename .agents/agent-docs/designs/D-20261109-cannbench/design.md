@@ -9,11 +9,11 @@ modules:
 files:
 - examples/cannbench/src/optimize_operator.py
 - examples/cannbench/config/operators.yaml
-- adapters/benchmarks/cannbench/benchmark.py
-- adapters/benchmarks/cannbench/device_selection.py
-- adapters/benchmarks/cannbench/tools.py
-- adapters/targets/cannbench/client.py
-- adapters/targets/cannbench/execution.py
+- corsi/adapters/benchmark/cannbench/benchmark.py
+- corsi/adapters/benchmark/cannbench/device_selection.py
+- corsi/adapters/benchmark/cannbench/tools.py
+- corsi/adapters/target/cannbench/client.py
+- corsi/adapters/target/cannbench/execution.py
 - examples/cannbench/src/gate.py
 sources:
 - id: S_17_cannbench-product-tuning
@@ -72,26 +72,24 @@ CANNBench 场景用通用产物算子修改固定算子源码，由 Target 在�
 │       ├── optimize_operator.py  # 运行装配与恢复
 │       ├── checks.py  # 交付检查
 │       └── gate.py  # 领域准入
-└── adapters/benchmarks/cannbench/
+└── corsi/adapters/benchmark/cannbench/
     ├── benchmark.py  # 官方评分
     └── tools.py  # 受管探针
 ```
 
-[optimize_operator.py](../../../../examples/cannbench/src/optimize_operator.py) · [operators.yaml](../../../../examples/cannbench/config/operators.yaml) · [benchmark.py](../../../../adapters/benchmarks/cannbench/benchmark.py) · [tools.py](../../../../adapters/benchmarks/cannbench/tools.py) · [gate.py](../../../../examples/cannbench/src/gate.py)
+[optimize_operator.py](../../../../examples/cannbench/src/optimize_operator.py) · [operators.yaml](../../../../examples/cannbench/config/operators.yaml) · [benchmark.py](../../../../corsi/adapters/benchmark/cannbench/benchmark.py) · [tools.py](../../../../corsi/adapters/benchmark/cannbench/tools.py) · [gate.py](../../../../examples/cannbench/src/gate.py)
 
 ## 机制与交接
 
-```mermaid
-flowchart TD
-任务与父本 --> 联合或单体诊断
-联合或单体诊断 --> 源码实现
-源码实现 --> 公开正确性验证
-公开正确性验证 --> Filter
-Filter --> 官方性能评测
-官方性能评测 --> Gate
-```
+动态设备评分为每份候选创建独立评测 venv 和 OPP vendors 目录。隔离 venv 继承父解释器的直接 site-packages，以及父环境通过 `.pth` 展开后实际可见的 site-packages/dist-packages 路径，避免嵌套环境丢失 wheel、Torch 或 SDK 依赖。候选安装仍写入自身工作区，不改装父环境；工作目录和候选源码路径不写入继承清单。该交接由 `test_isolated_venv_inherits_dependencies_expanded_by_parent_pth` 验证，真实评测仍须核对完整覆盖率、正确率及执行终态，不能只用 `attempt_limit` 或报告 `complete` 判定基线可用。
 
-知识 bundle、任务文件、设备策略和评分条件参与冻结。串行流程保留 A/B 与增益准入；tree_exploration 用完整公开正确性回执交付，性能评估在分支交付后统一进行，允许保留正确但未超父本的探索候选。公开反馈不能泄漏私有 checker；局部探针不替代正式全量评测。
+运行入口绑定通用六阶段策略，CANNBot 的分析与实现主 Skill 在装配时预载，官方依赖 Skill 和知识库由镜像按固定提交提供。平台替代主 Agent 管理父本选择、联合诊断、并行实现、最终评分及演化树提交。
+
+Select 默认按质量、增益、探索与停滞四项权重选择 batch。一个诊断 Agent 联合比较全部父本，并为每槽位交付方向与验证计划；重复父本不代表不同版本。诊断探针只操作已分配父本或隔离源码变体。新产物配方允许先交付待验证源码，平台保存尝试检查点并自动维护有大小上限的经验索引。确认结束的超时由平台选择检查点或最后工作区，不要求 Agent 报告及交付前全套回执。正式正确性、性能和 Gate 仍由系统执行；独立并行与异步补位由 execution 配置控制。显式联合诊断仍保留原有结构化槽位协议。
+
+Benchmark 保留原有官方综合分。同运行中同源码、同条件的完整 Validation 可供 Train 复用；默认不预采固定 profiling，诊断按需补采。探针会话和原生采集由适配器维护，核心框架继续负责受管调用、Scope 和归档。未知远程终态不触发盲目重试。
+
+CANNBot 资源、源码和适配协议变更须新建运行；不将已有冻结实验切换到新实现。原有 Worker 后端选择和具名 Benchmark 工具接口保留。
 
 ## 行为契约与经验
 
@@ -118,7 +116,7 @@ Filter --> 官方性能评测
 
 ## 执行同步评分、资源租约与远端脱离派发
 
-CANN 执行主体迁入 `adapters/targets/cannbench/execution.py`，本地/远端传输迁入同目录 `client.py`。`device_selection.py` 保留 CANN 领域配置校验与隔离命令构造，动态选卡通过 `leased_device_config` 委托底座 `SqliteResourceLeaseManager`（默认使用宿主机共享 SQLite 账本 `~/.cache/corsi/leases/resource-leases-<host>.sqlite3` 或 `CORSI_LEASE_DB_PATH`）与共享探针 `AscendNpuProbe`（SSH 模式通过远端 `ps` 查询 `uid_lookup`，不探测本地 `/proc`）持有排他 SQLite 租约（绑定 `affinity_group` 同卡亲和并在结束时执行 `VerifyingRelease` 清场核验，`ProbeError` 标 `retryable=False`，释放异常/隔离通过 `runtime_logging.emit` 记录）。`paired_comparison.py` 使用 `leased_device_config(..., affinity_group=...)` 保障配对臂同卡租约绑定；远端脱离执行在 `adapters/targets/cannbench/client.py` 的 `dispatch_detached` 中自包含实现（仅支持 `local`/`ssh`/`detached_ssh`，移除 `remote_daemon`，独立 `runner` 目录、远端 `/bin/bash`、`pgid` 终止与 Fail-Closed 空观测核验、仅拉取 `stdout.log`/`stderr.log`、有限次 SSH 轮询重试、`verify_clean == False` 或 `returncode is None` 报 `_remote_uncertain`），编译失败与确定性超时标为 `retryable=False`。Target 的单次执行保存源码包、原始报告和日志，并返回绑定执行与条件身份的 `score_receipt`。Benchmark 的正式 `grade()` 有回执时核对工件摘要、算子及分数，投影公开
+CANN 执行主体迁入 `corsi/adapters/target/cannbench/execution.py`，本地/远端传输迁入同目录 `client.py`。`device_selection.py` 保留 CANN 领域配置校验与隔离命令构造，动态选卡通过 `leased_device_config` 委托底座 `SqliteResourceLeaseManager`（默认使用宿主机共享 SQLite 账本 `~/.cache/corsi/leases/resource-leases-<host>.sqlite3` 或 `CORSI_LEASE_DB_PATH`）与共享探针 `AscendNpuProbe`（SSH 模式通过远端 `ps` 查询 `uid_lookup`，不探测本地 `/proc`）持有排他 SQLite 租约（绑定 `affinity_group` 同卡亲和并在结束时执行 `VerifyingRelease` 清场核验，`ProbeError` 标 `retryable=False`，释放异常/隔离通过 `runtime_logging.emit` 记录）。`paired_comparison.py` 使用 `leased_device_config(..., affinity_group=...)` 保障配对臂同卡租约绑定；远端脱离执行在 `corsi/adapters/target/cannbench/client.py` 的 `dispatch_detached` 中自包含实现（仅支持 `local`/`ssh`/`detached_ssh`，移除 `remote_daemon`，独立 `runner` 目录、远端 `/bin/bash`、`pgid` 终止与 Fail-Closed 空观测核验、仅拉取 `stdout.log`/`stderr.log`、有限次 SSH 轮询重试、`verify_clean == False` 或 `returncode is None` 报 `_remote_uncertain`），编译失败与确定性超时标为 `retryable=False`。Target 的单次执行保存源码包、原始报告和日志，并返回绑定执行与条件身份的 `score_receipt`。Benchmark 的正式 `grade()` 有回执时核对工件摘要、算子及分数，投影公开
 反馈，不重复测量；无回执时直接调用同一执行器一次，再校验结果。历史 Benchmark 探针接口和 client 导入委托到同一执行实现。
 
 原有 profiling 和动态设备派发跟随执行侧。评估器仍单独提交
@@ -128,3 +126,10 @@ execute 和 grade；因此已完成测量后的校验失败可重试或恢复，
 
 缺回执回退是单向调用执行器，不重新进入 Target 或 grade；已有但无效的回执失败时
 不回退。由于无回执分支可能测量，评分不声明 retry_safe，手写配置按需增加判分时限。
+
+
+## 独立远端任务与可靠回执
+
+显式 eval.remote_execution=detached 使用共享 remote_task spool 和 ReceiptInbox；其余配置复用平台已有 dispatch_detached 脱离执行。SSH 仅提交/查询固定任务 ID，不承载测评生命周期。远端以持久化请求、互斥启动标记和自己的截止时间执行；内容冲突拒绝，同 ID 重试不重复测评。结果和清理证明先落远端 outbox，再通过鉴权回调传给平台；当前适配器使用仅绑定远端 loopback 的 SSH 反向转发，掉线时短查询补偿。平台持久化后 ACK，按原 Target/Benchmark 契约校验正式结果；超大或额外诊断工件仍分开获取。结果身份绑定完整请求摘要、任务 nonce 和报告摘要，回传不是晋升授权。
+
+同运行内的共享公开套件完整分数由源码与评分身份定位；Train 可复用 Validation 的完整成绩，自动 profiling 缺失时只补诊断。通用 FullOrRandomSampler 对底座提供的同父本且成员完全一致的缓存直接请求复用。跨运行、跨条件或不完整成绩不复用。新平台交付把可选说明归档为事实附件，no_change 回执引用父本已有正式成绩而不创造候选版本。

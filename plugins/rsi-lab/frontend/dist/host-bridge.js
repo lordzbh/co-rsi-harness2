@@ -8,8 +8,6 @@
  * Web proxy rejects opaque iframe origins, so that layout uses Gateway directly.
  */
 (function bridge(window, document) {
-  "use strict";
-
   const WS_PATH = "/ws";
   const RPC_HTTP = "plugin.rsi_lab.http";
   const RPC_META = "plugin.rsi_lab.meta";
@@ -190,10 +188,11 @@
 
   function makeResponse(payload) {
     const body = payload && typeof payload === "object" ? payload : {};
-    const ok = body.success === true;
+    const status = Number.isInteger(body.http_status) ? body.http_status : body.success === true ? 200 : 400;
+    const ok = status >= 200 && status < 300 && body.success === true;
     return {
       ok,
-      status: ok ? 200 : 400,
+      status,
       async json() {
         return body;
       },
@@ -235,6 +234,9 @@
 
   async function defaultRoot() {
     const meta = await rpc(RPC_META, {});
+    if (window.rsiLabHost) {
+      window.rsiLabHost.capabilities = meta?.capabilities || { assistant: true, dataset_agent: true };
+    }
     return meta?.default_root || "";
   }
 

@@ -10,6 +10,8 @@ from tests.support.liteagent_http import provider
 from tests.unit_tests.run.experiment_cli import cli
 from tests.unit_tests.run.user_qa_fixtures import configure_provider, make_config
 
+pytestmark = pytest.mark.replay_e2e
+
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_musique_test_uses_user_order_and_private_aliases(tmp_path, monkeypatch):
@@ -115,21 +117,19 @@ def test_searchqa_train_executes_with_skillopt_scoring(tmp_path, monkeypatch):
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_opro_uses_local_train_and_test_without_validation(tmp_path, monkeypatch):
-    from contextlib import nullcontext
     from dataclasses import replace
 
-    from corsi.agents.registry import HARNESSES
-    from corsi.run.native_methods import method_recipe
+    from corsi.application.native_methods import method_recipe
+    from corsi.harness.registry import HARNESSES
 
     monkeypatch.setitem(
         HARNESSES,
         "liteagent",
         replace(
             HARNESSES["liteagent"],
-            target="tests.unit_tests.agents.liteagent.local_execution:LocalMethodTarget",
+            target="tests.unit_tests.harness.liteagent.local_execution:LocalMethodTarget",
         ),
     )
-    monkeypatch.setattr("corsi.run.broker_environment.connection", lambda *_, **__: nullcontext())
     rows = {
         split: [
             dict(
@@ -141,24 +141,24 @@ def test_opro_uses_local_train_and_test_without_validation(tmp_path, monkeypatch
         ]
         for split in ("train", "test")
     }
+    from tests.unit_tests.run.experiment_profiles import write_experiment_profile
+
+    base_path = tmp_path / "_base.yaml"
+    base_worker = yaml.safe_load(write_experiment_profile(base_path, "searchqa").read_text())["worker"]
+    base_path.unlink()
+    base_worker.update(execution="process", max_turns=1)
+    base_worker.pop("container_image", None)
     path = make_config(tmp_path, "nq", "text_em_f1", rows)
     config = yaml.safe_load(path.read_text())
-    config["mode"] = "evolution"
-    config["agent"]["resources"] = "benchmark-evolution"
-    config["agent"]["target"].update(
-        container_image="corsi-corsi:latest",
+    config["target"]["resources"] = "benchmark-evolution"
+    config["target"]["runtime"].update(
         enable_file_tools=True,
-        model_only_network=True,
     )
-    config["agent"]["worker"].update(execution="process", container_image=None, max_turns=1)
-    config["evolution"] = dict(
-        strategy="opro",
-        objective="Improve the reusable answer format.",
-        edit_budget=1,
-        max_evidence_chars=12000,
-        modules={"instruction": ["prompts/system.md"]},
-        editable_components=["prompt"],
-        readonly_components=[],
+    config["worker"] = base_worker
+    config["scope"] = dict(
+        modules={"prompt": ["prompts/system.md"]},
+        editable=["prompt"],
+        readonly=[],
     )
     config["orchestrator"] = method_recipe("opro")["orchestrator"]
     config["orchestrator"]["config"]["candidate_count"] = 1

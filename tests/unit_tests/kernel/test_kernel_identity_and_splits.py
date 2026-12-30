@@ -49,15 +49,13 @@ def test_attempt_tree_scopes_and_snapshot_aliases():
 
 
 @pytest.mark.parametrize("key", ["recipe:identity", "run"])
-def test_journal_reuses_pre_move_epoch_identity(tmp_path, key):
-    previous = dict(module="corsi.adapters.operators.epoch_batch", name="EpochBatchSampler")
-    current = dict(previous, module="library.common.operators.rollout.epoch_batch")
+def test_journal_reuses_identical_identity_and_rejects_conflicts(tmp_path, key):
+    current = dict(module="corsi.orchestration.operator.rollout.epoch_batch", name="EpochBatchSampler")
     if key == "recipe:identity":
 
         def identity(binding):
             return dict(
                 config=dict(
-                    schema_version=1,
                     target={},
                     scope={},
                     orchestrator=dict(operators={"rollout": binding}),
@@ -68,11 +66,11 @@ def test_journal_reuses_pre_move_epoch_identity(tmp_path, key):
         def identity(binding):
             return dict(config=dict(implementation_id="recipe-v1", operators={"rollout": binding}))
 
-    payload = json.dumps(identity(previous))
+    payload = json.dumps(identity(current))
     path = tmp_path / "runtime" / (hashlib.sha256(key.encode()).hexdigest() + ".json")
     path.parent.mkdir()
     path.write_text(payload)
-    restored = journal(tmp_path, "before-operator-move")
+    restored = journal(tmp_path, "identity-check")
     assert restored.get(key) == identity(current)
     assert restored.put(key, identity(current)) == identity(current)
     assert path.read_text() == payload
@@ -84,29 +82,39 @@ def test_saved_scheduling_identity_resumes_and_rejects_changes(tmp_path):
     import copy
 
     sched_a = dict(quotas=dict(search=dict(frontier=2), compute=dict(slots=2)))
-    sched_b = dict(quotas=dict(search=dict(frontier=3), compute=dict(slots=2)))
     old, root = make_kernel(tmp_path, max_attempts=0, scheduling=sched_a)
     old.run(root)
     before = copy.deepcopy(old.journal.get("run"))
     resumed, root = make_kernel(tmp_path, max_attempts=0, scheduling=sched_a)
     resumed.run(root)
     assert resumed.journal.get("run") == before
-    for max_attempts, sched in ((0, sched_b), (1, sched_a)):
-        changed, root = make_kernel(
-            tmp_path,
-            max_attempts=max_attempts,
-            scheduling=sched,
-        )
-        with pytest.raises(ValueError, match="identity changed"):
-            changed.run(root)
-        assert changed.journal.get("run") == before
-        assert not (tmp_path / "ops.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("max_attempts", "sched"),
+    [
+        (0, dict(quotas=dict(search=dict(frontier=3), compute=dict(slots=2)))),
+        (1, dict(quotas=dict(search=dict(frontier=2), compute=dict(slots=2)))),
+    ],
+)
+def test_saved_scheduling_identity_rejects_changes(tmp_path, max_attempts, sched):
+    import copy
+
+    sched_a = dict(quotas=dict(search=dict(frontier=2), compute=dict(slots=2)))
+    old, root = make_kernel(tmp_path, max_attempts=0, scheduling=sched_a)
+    old.run(root)
+    before = copy.deepcopy(old.journal.get("run"))
+    changed, root = make_kernel(tmp_path, max_attempts=max_attempts, scheduling=sched)
+    with pytest.raises(ValueError, match="identity changed"):
+        changed.run(root)
+    assert changed.journal.get("run") == before
+    assert not (tmp_path / "ops.log").exists()
 
 
 @pytest.mark.parametrize(
     "attempts,splits",
     [
-        (1, ["sealed"]),
+        (1, ["test"]),
         (0, []),
     ],
 )
@@ -123,7 +131,7 @@ def test_prepared_splits_must_match_search_mode(recipe_config, tmp_path, attempt
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_public_run_reports_missing_validation_split(recipe_config, tmp_path):
-    recipe = resolve(configure(recipe_config, attempts=1, splits=["train", "sealed"]), tmp_path)
+    recipe = resolve(configure(recipe_config, attempts=1, splits=["train", "test"]), tmp_path)
     directory = tmp_path / "run"
     with pytest.raises(RunConflict, match="required task splits"):
         with create_run(recipe, run_dir=directory):

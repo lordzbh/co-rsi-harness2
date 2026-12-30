@@ -7,8 +7,10 @@ import sys
 import pytest
 import yaml
 
-from corsi.views.metrics import formatted_scores
+from corsi.report.metrics import formatted_scores
 from tests.support.paths import PROJECT
+
+pytestmark = pytest.mark.replay_e2e
 
 
 @pytest.fixture
@@ -26,7 +28,7 @@ def external_entry(tmp_path, recipe_config):
     recipe_config["loop"]["max_attempts"] = 0
 
     def entry(*args, load_component=True):
-        roots = [str(PROJECT / "src"), str(PROJECT)]
+        roots = [str(PROJECT)]
         cwd = tmp_path
         if load_component:
             roots.insert(0, str(tmp_path))
@@ -64,7 +66,7 @@ def test_external_benchmark_public_entry_and_archived_metric(external_entry):
     assert evaluation["metrics"] == {"latency": 3}
     assert evaluation["denominator"] == 1
     assert result(entry(*args)) == evaluation
-    for stage in ("execute", "grade"):
+    for stage in ("execute", "grade"):  # test-lint: allow-loop (checks execute and grade logs from one evaluation)
         assert (directory / f"external-{stage}.log").read_text().splitlines() == ["probe"]
     report = result(entry("report", load_component=False))
     assert report["complete_read"]

@@ -10,21 +10,25 @@ import json
 import pytest
 import yaml
 
+from corsi.application.experiment import prepare_experiment
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.run.experiment import prepare_experiment
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
 from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
+
+pytestmark = pytest.mark.replay_e2e
 
 
 def _local_profile(path, benchmark):
     write_experiment_profile(path, benchmark)
     document = yaml.safe_load(path.read_text())
     local = PROJECT / "tests/fixtures/experiment-composition/datasets/local"
-    document["benchmark"] = yaml.safe_load((local / f"{benchmark}.yaml").read_text())["benchmark"]
-    splits = document["benchmark"]["config"]["splits"]
+    document.setdefault("evaluation", {})["benchmark"] = yaml.safe_load(
+        (local / f"{benchmark}.yaml").read_text()
+    )["benchmark"]
+    splits = document["evaluation"]["benchmark"]["config"]["splits"]
     for split, source in splits.items():
         row = json.loads((local / source).read_text().splitlines()[0])
         row["question"] = f"{benchmark} {row['question']}"
@@ -95,20 +99,24 @@ def test_private_qa_worker_and_frozen_transfer(tmp_path, monkeypatch):
             if diagnosis or any(tool["function"]["name"] == "write_file" for tool in request.get("tools", [])):
                 workers.append(request)
         assert workers
-        for split in ("val", "test"):
+        for split in ("val", "test"):  # test-lint: allow-loop (checks val/test did not leak into one run's logs)
             rows = [json.loads(line) for line in (source.parent / f"dataset/{split}.jsonl").read_text().splitlines()]
             assert all(row["task_id"] not in str(workers) and row["prompt"] not in str(workers) for row in rows)
         config = tmp_path / "transfer.yaml"
         document = _local_profile(config, "musique")
-        document["transfer_from"] = str(tmp_path / "source-run")
         document["loop"]["max_attempts"] = 0
         document["orchestrator"] = dict(use="evaluation", config={}, operators={})
         config.write_text(yaml.safe_dump(document))
-        target = prepare_experiment(config, tmp_path / "target-input", offline=True)
+        target = prepare_experiment(
+            config,
+            tmp_path / "target-input",
+            offline=True,
+            transfer={"from": str(tmp_path / "source-run"), "resources": ["prompt"]},
+        )
         provenance = json.loads((target.parent / "transfer-provenance.json").read_text())
         assert provenance["selected_version"] == result["selected_version"]
         assert (
-            provenance["prompt_sha256"]
+            provenance["files"]["prompts/system.md"]["sha256"]
             == hashlib.sha256((target.parent / "source/prompts/system.md").read_bytes()).hexdigest()
         )
         before = len(requests)

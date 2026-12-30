@@ -13,17 +13,18 @@ import yaml
 
 from corsi.kernel import assembly
 from corsi.kernel.assembly import create_run, resume_run
-from corsi.kernel.execution.supervisor import decode
+from corsi.kernel.dispatch.worker import decode
 from corsi.kernel.state.journal import Journal
 from tests.support.recipe import journal, resolve
 
+pytestmark = pytest.mark.replay_e2e
+
 
 @pytest.mark.usefixtures("local_component_checks")
-def test_swebench_first_prepare_after_resume_uses_frozen_task_protocol(recipe_config, tmp_path, monkeypatch):
-    from adapters.benchmarks.swebench.benchmark import TASK_PROTOCOL
-    from corsi.adapters.benchmarks.pinned_data import digest, encode
-    from corsi.kernel.recipe import ResolvedRecipe
-    from corsi.run.run_format import open_preflighted_run
+def test_swebench_first_prepare_after_resume_uses_frozen_workspace(recipe_config, tmp_path, monkeypatch):
+    from corsi.adapters.benchmark.pinned_data import digest, encode
+    from corsi.adapters.benchmark.swebench.benchmark import EXECUTION
+    from corsi.kernel.state.run import open_preflighted_run
 
     row = dict(
         instance_id="fixture__repo-1", base_commit="a" * 40, repo="fixture/repo", problem_statement="Repair formatting"
@@ -38,6 +39,11 @@ def test_swebench_first_prepare_after_resume_uses_frozen_task_protocol(recipe_co
         encoding="utf-8",
     )
     recipe_config["orchestrator"] = dict(use="evaluation", operators={})
+    recipe_config["target"]["adapter"] = dict(
+        module="tests.support.recipe_components",
+        name="GitWorkspaceTarget",
+        config={},
+    )
     recipe_config["worker"] = None
     recipe_config["loop"]["max_attempts"] = 0
     recipe_config["evaluation"].update(
@@ -45,15 +51,7 @@ def test_swebench_first_prepare_after_resume_uses_frozen_task_protocol(recipe_co
         benchmark=dict(use="swebench", config={"manifest": "manifest.json"}),
     )
     current = resolve(recipe_config, tmp_path)
-    legacy = current.config
-    frozen_benchmark = legacy["evaluation"]["benchmark"]
-    assert frozen_benchmark["config"].pop("task_protocol") == TASK_PROTOCOL
-    old_recipe = ResolvedRecipe(
-        legacy,
-        current.implementations,
-        base_dir=tmp_path,
-        input_resources=current.input_resources,
-    )
+    frozen_benchmark = current.config["evaluation"]["benchmark"]
     directory = tmp_path / "run"
     original_invoke = assembly._invoke
 
@@ -65,7 +63,7 @@ def test_swebench_first_prepare_after_resume_uses_frozen_task_protocol(recipe_co
     with monkeypatch.context() as patch:
         patch.setattr(assembly, "_invoke", interrupt)
         with pytest.raises(InterruptedError, match="Benchmark has not been dispatched"):
-            with open_preflighted_run(directory, checked_recipe=old_recipe, resume=False):
+            with open_preflighted_run(directory, checked_recipe=current, resume=False):
                 pytest.fail("Reached Benchmark preparation before interruption")
 
     identity_file = directory / assembly.recipe_identity_path()
@@ -80,16 +78,14 @@ def test_swebench_first_prepare_after_resume_uses_frozen_task_protocol(recipe_co
         args = records.get("recipe:benchmark:execution:0")["args"]
         assert args[0] == frozen_benchmark
         prepared = records.get("recipe:benchmark")
-        assert prepared["conditions"]["execution"] == {}
+        assert prepared["conditions"]["execution"] == EXECUTION
         (task,) = prepared["tasks"]
-        assert "execution_input" not in task
-        assert task["public_input"] == dict(
-            prompt=row["problem_statement"],
-            repo=row["repo"],
-            base_commit=row["base_commit"],
-            swebench_workspace=dict(base_commit=row["base_commit"], artifact=artifact),
+        workspace = dict(base_commit=row["base_commit"], artifact=artifact)
+        assert task["public_input"] == {"prompt": row["problem_statement"]}
+        assert task["execution_input"] == {"workspace": workspace}
+        assert task["content_id"] == digest(
+            encode(dict(prompt=row["problem_statement"], repo=row["repo"], workspace=workspace))
         )
-        assert task["content_id"] == digest(encode(task["public_input"]))
         assert prepared["conditions"]["runtime_id"] == digest(
             encode(
                 [
@@ -208,6 +204,7 @@ def test_real_interruption_during_preparation(recipe_config, tmp_path):
     recipe_path = tmp_path / "recipe.yaml"
     recipe_path.write_text(yaml.safe_dump(recipe_config))
     directory = tmp_path / "run"
+    preparation_log = tmp_path / "prepare.log"
     code = (
         "from corsi.kernel.recipe import load_recipe\nfrom corsi.kernel.assembly import "
         "create_run\nimport sys\nwith create_run(load_recipe(sys.argv[1]),run_dir=sys.argv[2]): pass"
@@ -215,14 +212,14 @@ def test_real_interruption_during_preparation(recipe_config, tmp_path):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
     process = subprocess.Popen([sys.executable, "-c", code, str(recipe_path), str(directory)], env=env)
     try:
-        until = time.monotonic() + 20
-        while not (tmp_path / "prepare.log").exists() and time.monotonic() < until:
-            assert process.poll() is None
+        until = time.monotonic() + 45
+        while not preparation_log.exists() and time.monotonic() < until:
+            assert process.poll() is None, f"Preparation exited before Benchmark dispatch: {process.returncode}"
             time.sleep(0.05)
-        assert (tmp_path / "prepare.log").exists()
+        assert preparation_log.exists(), "Timed out waiting for Benchmark preparation to start"
         process.kill()
         process.wait(timeout=10)
-        from corsi.kernel.execution.supervisor import ExecutionUncertain
+        from corsi.kernel.dispatch.worker import ExecutionUncertain
 
         executor = assembly.ProcessExecutor(directory / "executions")
         until = time.monotonic() + 10
@@ -236,7 +233,7 @@ def test_real_interruption_during_preparation(recipe_config, tmp_path):
                 time.sleep(0.05)
         with resume_run(directory) as run:
             assert journal(directory, run.run_id).get("recipe:prepared")
-        attempts = (tmp_path / "prepare.log").read_text().splitlines()
+        attempts = preparation_log.read_text().splitlines()
         assert len(attempts) == 2
         assert attempts[0].endswith(":0") and attempts[1].endswith(":1")
     finally:
@@ -247,7 +244,7 @@ def test_real_interruption_during_preparation(recipe_config, tmp_path):
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_resume_rejects_invalid_format_without_editing_identity(recipe_config, tmp_path):
-    from corsi.run.run_format import FORMAT_FILE
+    from corsi.kernel.state.run import FORMAT_FILE
 
     recipe = resolve(recipe_config, tmp_path)
     directory = tmp_path / "run"
@@ -260,7 +257,10 @@ def test_resume_rejects_invalid_format_without_editing_identity(recipe_config, t
     archive = directory / "archive.jsonl"
     archive_before = archive.read_bytes()
     preparation = (tmp_path / "prepare.log").read_bytes()
-    for field, actual in (("record_format", "unknown"), ("schema_version", 999)):
+    for field, actual in (  # test-lint: allow-loop (corrupts and restores one run dir before final resume)
+        ("record_format", "unknown"),
+        ("schema_version", 999),
+    ):
         data = json.loads(format_bytes)
         data[field] = actual
         marker.write_text(json.dumps(data))

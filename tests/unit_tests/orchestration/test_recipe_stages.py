@@ -11,7 +11,7 @@ from tests.support.paths import PROJECT
 
 def test_evaluation_entry_loads_and_enforces_zero_attempts(recipe_config, tmp_path):
     from corsi.orchestration.assembly import assemble, load
-    from library.common.orchestrators import default
+    from corsi.orchestration.orchestrator import default
 
     entry = load("evaluation")
     assert entry.normalize_config({}) == {}
@@ -34,7 +34,7 @@ def test_evaluation_entry_loads_and_enforces_zero_attempts(recipe_config, tmp_pa
     ],
 )
 def test_method_recipe_rejects_explicit_unavailable_stages(recipe_config, tmp_path, method, stages, conflict):
-    overlay = yaml.safe_load((PROJECT / f"library/algorithms/{method}/recipe.yaml").read_text())
+    overlay = yaml.safe_load((PROJECT / f"corsi/algorithm/{method}/recipe.yaml").read_text())
     recipe_config["orchestrator"] = overlay["orchestrator"]
     result = normalize_recipe(recipe_config, base_dir=tmp_path, components=False)
     actual = result.config["orchestrator"]["operators"]
@@ -82,16 +82,19 @@ def test_method_recipe_rejects_explicit_unavailable_stages(recipe_config, tmp_pa
     ],
 )
 def test_algorithm_recipe_resolves_its_own_stages(recipe_config, tmp_path, method, bindings):
-    overlay = yaml.safe_load((PROJECT / f"library/algorithms/{method}/recipe.yaml").read_bytes())
+    overlay = yaml.safe_load((PROJECT / f"corsi/algorithm/{method}/recipe.yaml").read_bytes())
     recipe_config["orchestrator"] = overlay["orchestrator"]
     recipe_config["loop"].update(overlay["loop"])
     recipe = normalize_recipe(recipe_config, base_dir=tmp_path, components=False).config
     operators = recipe["orchestrator"]["operators"]
     assert {stage: operators[stage]["name"] for stage in bindings} == bindings
-    for stage in ("diagnose", "optimize"):
+    def _check_stage(stage: str) -> None:
         binding = operators[stage]
         assert "method" not in binding["config"]
         operator_class(binding).normalize_config(binding["config"], base_dir=tmp_path)
+
+    _check_stage("diagnose")
+    _check_stage("optimize")
     if method == "opro":
         assert operators.keys() == bindings.keys()
         assert recipe["loop"]["max_attempts"] > 0
