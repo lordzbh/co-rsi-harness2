@@ -741,6 +741,7 @@ def _experiment_method(config: dict[str, Any]) -> str | None:
             "dgm": "dgm",
             "hyperagents": "hyperagents",
             "meta_harness": "meta_harness",
+            "harness2": "harness2",
         }.get(use)
         if method is None and use == "default":
             ops = _operator_bindings(config)
@@ -783,6 +784,86 @@ def _int_or_none(value: Any) -> int | None:
 def _method_defaults(root):
     path = _corsi_root(root) / "lab/lab_method_defaults.yaml"
     return load_mapping(path)[0] if path.is_file() else {}
+
+
+_EDITABLE_PATH_METHODS = frozenset({"ahe", "harness2"})
+_HARNESS2_METHOD_CONFIG_KEYS = ("recursion_mode", "k", "max_tasks")
+_GEPA_RESIDUE_OPERATORS = frozenset(
+    {
+        "gepa_instruction",
+        "population_admission_gate",
+        "gepa_pareto_selector",
+        "gepa_minibatch_sampler",
+        "gepa_reflection",
+        "gepa_minibatch_guard",
+    }
+)
+
+
+def _method_allows_editable_paths(method: str) -> bool:
+    return method in _EDITABLE_PATH_METHODS
+
+
+def _apply_method_config(method: str, algorithm: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    raw = payload.get("method_config")
+    if raw is None:
+        return algorithm
+    if method != "harness2":
+        raise LabError("METHOD_CONFIG_INVALID", "method_config 仅支持 harness2 的 recursion_mode、k、max_tasks")
+    if not isinstance(raw, dict):
+        raise LabError("METHOD_CONFIG_INVALID", "method_config 必须是映射")
+    unknown = sorted(set(raw) - set(_HARNESS2_METHOD_CONFIG_KEYS))
+    if unknown:
+        raise LabError("METHOD_CONFIG_INVALID", "method_config 含有未允许的键：" + ", ".join(unknown))
+    merged = dict(algorithm)
+    if "recursion_mode" in raw:
+        if not isinstance(raw["recursion_mode"], str) or not raw["recursion_mode"].strip():
+            raise LabError("METHOD_CONFIG_INVALID", "recursion_mode 必须是非空字符串")
+        merged["recursion_mode"] = raw["recursion_mode"]
+    for key in ("k", "max_tasks"):
+        if key not in raw:
+            continue
+        if type(raw[key]) is not int:
+            raise LabError("METHOD_CONFIG_INVALID", f"{key} 必须是整数")
+        merged[key] = raw[key]
+    try:
+        from corsi.algorithm.harness2.config import normalize_config
+
+        normalized = normalize_config(merged)
+    except ImportError:
+        if type(merged.get("k")) is int and merged["k"] < 1:
+            raise LabError("METHOD_CONFIG_INVALID", "k 必须是正整数")
+        if type(merged.get("max_tasks")) is int and merged["max_tasks"] < 1:
+            raise LabError("METHOD_CONFIG_INVALID", "max_tasks 必须是正整数")
+        mode = str(merged.get("recursion_mode") or "").strip().lower()
+        if mode not in {"parallel", "sequential", "agg", "seq"}:
+            raise LabError("METHOD_CONFIG_INVALID", "recursion_mode 必须是 parallel 或 sequential")
+        return merged
+    except ValueError as error:
+        raise LabError("METHOD_CONFIG_INVALID", str(error)) from error
+    for key in raw:
+        merged[key] = normalized[key]
+    return merged
+
+
+def _sanitize_method_orchestrator(expanded: dict[str, Any], method: str) -> None:
+    flow = dict(expanded.get("orchestrator") or {})
+    flow.pop("preset", None)
+    operators = dict(flow.get("operators") or {})
+    cleaned: dict[str, Any] = {}
+    for stage, binding in operators.items():
+        name = _describe_operator(binding) or ""
+        if method != "gepa" and (name in _GEPA_RESIDUE_OPERATORS or name.startswith("gepa_")):
+            continue
+        if method != "harness2" and name.startswith("harness2_"):
+            continue
+        cleaned[stage] = binding
+    flow["operators"] = cleaned
+    if method == "harness2":
+        flow["use"] = "harness2"
+    elif method == "gepa":
+        flow["use"] = "population"
+    expanded["orchestrator"] = flow
 
 
 def _scope_request(root, config, policies, *, method="", expand=False, editable_paths=None):
@@ -2155,6 +2236,8 @@ METHOD_DESCRIPTIONS = {
     "opro": "适合能够重复打分的问答、推理或代码生成任务。利用候选提示词的历史成绩，批量搜索更好的系统提示词。",
     "ace": "适合反复遇到类似失败模式的问答、推理或工具任务。把成功策略和失败教训积累到系统提示词中的经验手册。",
     "ahe": "适合工具调用、代码等 Agent 任务。优化 Harness 的运行流程、工具、配置和提示词，需要场景开放这些资源供编辑。",
+    "harness2": "适合开放任务流上的递归 Harness 演进。通过 Propose-Probe-Compose 改进执行 Harness，"
+    "并沉淀领域经验库；当前成熟度为 Experimental。",
 }
 
 
@@ -2181,14 +2264,32 @@ print(json.dumps({key: operator_slots(use)[1] for key, use in json.load(sys.stdi
         except LabError:
             pass
     templates = []
+    try:
+        from corsi.orchestration.presets import preset_maturity
+    except ImportError:
+        def preset_maturity(name: str) -> str:
+            return "Experimental" if name == "harness2" else "GA"
+
+    defaults = _method_defaults(root)
     for key, preset in presets.items():
         bindings = {**_operator_bindings(preset), **fixed_by_method.get(key, {})}
+        default_config = ((defaults.get(key) or {}).get("orchestrator") or {}).get("config") or (
+            (preset.get("orchestrator") or {}).get("config") or {}
+        )
         templates.append(
             dict(
                 id=key,
                 label=key.upper(),
                 description=METHOD_DESCRIPTIONS[key],
+                maturity=preset_maturity(key),
                 scope_limit=preset.get("scope_limit"),
+                default_config={
+                    field: default_config[field]
+                    for field in _HARNESS2_METHOD_CONFIG_KEYS
+                    if field in default_config
+                }
+                if key == "harness2"
+                else {},
                 operators={stage: _describe_operator(binding) for stage, binding in bindings.items()},
                 fixed_operator_stages=list(fixed_by_method.get(key, {})),
             )
@@ -5637,7 +5738,8 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("optimization_object", "harness") != "harness":
         raise LabError("OBJECT_UNAVAILABLE", "当前场景暂无可用的 Artifact 任务模板")
     requested_scope = payload.get("editable_paths")
-    if requested_scope is not None and payload.get("method") != "ahe":
+    requested_method = str(payload.get("method") or "").strip()
+    if requested_scope is not None and not _method_allows_editable_paths(requested_method):
         raise LabError("SCOPE_NOT_SUPPORTED", "所选方法的编辑范围由模板固定")
     explicit_attempts = payload.get("training_mode") == "attempts"
     full = payload.get("counts_mode") == "full"
@@ -5681,6 +5783,8 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if "max_active_workers" in concurrency:
             loop_lines.append(f"      compute: {{slots: {concurrency['max_active_workers']}}}")
     method = str(payload.get("method") or "").strip()
+    if payload.get("method_config") is not None and method != "harness2":
+        raise LabError("METHOD_CONFIG_INVALID", "method_config 仅支持 harness2 的 recursion_mode、k、max_tasks")
     max_attempts = _int_or_none(payload.get("max_attempts"))
     if max_attempts is not None:
         loop_lines.append(f"  max_attempts: {max_attempts}")
@@ -5714,7 +5818,7 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if max_attempts < 1:
             raise LabError("METHOD_ATTEMPTS", "方法模板需要至少 1 次尝试")
         policy = selection["policy"]
-        algorithm = dict(selection["orchestrator_config"])
+        algorithm = _apply_method_config(method, dict(selection["orchestrator_config"]), payload)
         fixed = selection["fixed_operator_stages"]
         configured = {stage: binding for stage, binding in selection["operators"].items() if stage not in fixed}
         for stage, choice in operators.items():
@@ -5786,6 +5890,11 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if method:
             expanded["loop"]["max_attempts"] = max_attempts
             expanded["orchestrator"] = overrides.get("orchestrator", {})
+            _sanitize_method_orchestrator(expanded, method)
+            if method == "harness2":
+                expanded["orchestrator"]["config"] = _apply_method_config(
+                    method, dict((expanded["orchestrator"] or {}).get("config") or {}), payload
+                )
             expanded.pop("recipe", None)
             if "worker" in selection:
                 expanded_target = expanded.get("target")

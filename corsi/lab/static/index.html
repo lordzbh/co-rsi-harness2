@@ -198,6 +198,17 @@
                 <select id="methodSelect" aria-describedby="methodDescription"></select>
               </label>
               <div id="methodDescription" class="meta" aria-live="polite"></div>
+              <div id="harness2ConfigFields" class="grid2" hidden>
+                <label class="field">
+                  <span>recursion_mode</span>
+                  <select id="harness2RecursionMode">
+                    <option value="parallel">parallel</option>
+                    <option value="sequential">sequential</option>
+                  </select>
+                </label>
+                <label class="field"><span>k</span><input id="harness2K" type="number" min="1" value="1" /></label>
+                <label class="field"><span>max_tasks</span><input id="harness2MaxTasks" type="number" min="1" value="4" /></label>
+              </div>
               <fieldset id="editableScope" class="editable-scope" hidden>
                 <legend>可编辑范围</legend>
                 <p id="scopeMessage" class="meta"></p>

@@ -65,3 +65,34 @@ ahe:
     use: ahe
     config:
       debugger_max_tasks: 8
+harness2:
+  scope:
+    editable:
+    - prompt
+    - skill
+    - tool
+    - code
+    - config
+    readonly: []
+    modules:
+      instructions:
+      - prompts/system.md
+      - skills/main/SKILL.md
+      tool_use:
+      - tools/shell.py
+      agent_loop:
+      - runtime/agent.py
+      resource_selection:
+      - agent.yaml
+  loop:
+    max_attempts: 4
+  orchestrator:
+    use: harness2
+    config:
+      recursion_mode: parallel
+      k: 1
+      max_tasks: 4
+      mode: offline
+      stage_attempts: 2
+      eval_every: 1
+      consolidate_library: true

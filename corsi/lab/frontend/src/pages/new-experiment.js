@@ -505,6 +505,23 @@ export const BUNDLED_METHOD_TEMPLATES = [
       gate: "ahe_attribution_gate",
     },
   },
+  {
+    id: "harness2",
+    label: "HARNESS2",
+    maturity: "Experimental",
+    description:
+      "适合开放任务流上的递归 Harness 演进。通过 Propose-Probe-Compose 改进执行 Harness，并沉淀领域经验库；当前成熟度为 Experimental。",
+    default_config: { recursion_mode: "parallel", k: 1, max_tasks: 4 },
+    operators: {
+      diagnose: "harness2_proposer",
+      composer: "harness2_composer",
+      blind_selector: "harness2_blind_selector",
+      reflector: "harness2_reflector",
+      consolidator: "harness2_consolidator",
+      optimize: "harness2_editor",
+      filter: "resource_guard",
+    },
+  },
 ];
 
 export function availableMethods() {
@@ -533,7 +550,11 @@ export function renderMethodOptions(base) {
       }
       const availability = base.method_availability?.[method.id];
       const reason = availability?.reason || base.scope_error || "模板未提供此方法";
-      const option = new Option(availability?.available ? method.label : `${method.label} · ${reason}`, method.id);
+      const maturity = method.maturity ? ` · ${method.maturity}` : "";
+      const option = new Option(
+        availability?.available ? `${method.label}${maturity}` : `${method.label}${maturity} · ${reason}`,
+        method.id,
+      );
       option.disabled = !availability?.available;
       option.title = option.disabled ? reason : "";
       select.add(option);
@@ -549,12 +570,14 @@ export function applyMethod() {
   const cannParallel = base?.runner === "cannbench-product" && method?.id === "tree_exploration";
   $("cannParallelFields").hidden = !cannParallel;
   const description = method?.description || base?.description || "";
+  const maturityHint = method?.maturity ? `成熟度：${method.maturity}` : "";
   const gatewayHint = Array.isArray(state.catalog?.method_templates)
     ? ""
     : "更新 Lab 服务后可使用方法模板与 YAML 导入。";
   const ahe = base?.method_availability?.ahe;
   const aheHint = base?.scope?.kind !== "frozen" && ahe?.available === false ? `AHE：${ahe.reason}` : "";
-  $("methodDescription").textContent = [description, aheHint, gatewayHint].filter(Boolean).join(" ");
+  $("methodDescription").textContent = [description, maturityHint, aheHint, gatewayHint].filter(Boolean).join(" ");
+  renderHarness2Config(method);
   const attempts = $("maxAttempts");
   if (method && attemptsBeforeMethod === undefined) {
     attemptsBeforeMethod = attempts.value;
@@ -569,6 +592,47 @@ export function applyMethod() {
   renderEditableScope();
   updateYamlStatus();
   renderOperatorFields();
+}
+
+export function renderHarness2Config(method) {
+  const fields = $("harness2ConfigFields");
+  if (!fields) {
+    return;
+  }
+  const active = method?.id === "harness2";
+  fields.hidden = !active;
+  if (!active) {
+    return;
+  }
+  const defaults = method.default_config || { recursion_mode: "parallel", k: 1, max_tasks: 4 };
+  if ($("harness2RecursionMode") && !$("harness2RecursionMode").dataset.touched) {
+    $("harness2RecursionMode").value = defaults.recursion_mode || "parallel";
+  }
+  if ($("harness2K") && !$("harness2K").value) {
+    $("harness2K").value = String(defaults.k ?? 1);
+  }
+  if ($("harness2MaxTasks") && !$("harness2MaxTasks").value) {
+    $("harness2MaxTasks").value = String(defaults.max_tasks ?? 4);
+  }
+}
+
+export function harness2MethodConfig() {
+  if ($("methodSelect").value !== "harness2") {
+    return undefined;
+  }
+  const recursion_mode = $("harness2RecursionMode")?.value || "parallel";
+  const k = Number($("harness2K")?.value);
+  const max_tasks = Number($("harness2MaxTasks")?.value);
+  if (!Number.isSafeInteger(k) || k < 1) {
+    throw new Error("k 必须是正整数");
+  }
+  if (!Number.isSafeInteger(max_tasks) || max_tasks < 1) {
+    throw new Error("max_tasks 必须是正整数");
+  }
+  if (!["parallel", "sequential"].includes(recursion_mode)) {
+    throw new Error("recursion_mode 必须是 parallel 或 sequential");
+  }
+  return { recursion_mode, k, max_tasks };
 }
 
 export function scopeIdentity() {
@@ -849,6 +913,7 @@ export function collectForm() {
     base: $("baseSelect").value,
     harness_revision: state.harnesses?.revision,
     method: $("methodSelect").value,
+    method_config: harness2MethodConfig(),
     optimization_object: $("optimizationObject").value,
     name,
     operators,
@@ -973,6 +1038,9 @@ export function yamlTemplateSelection() {
     $("baseSelect").value,
     $("methodSelect").value,
     selectedScope().map((input) => input.value),
+    $("harness2RecursionMode")?.value,
+    $("harness2K")?.value,
+    $("harness2MaxTasks")?.value,
   ]);
 }
 
@@ -1327,6 +1395,7 @@ export async function createAndRun() {
       !payload.counts_mode &&
       payload.max_attempts === undefined &&
       payload.num_epochs === undefined &&
+      payload.method_config === undefined &&
       payload.token_limit === undefined &&
       payload.max_operator_calls === undefined &&
       payload.max_active_workers === undefined &&

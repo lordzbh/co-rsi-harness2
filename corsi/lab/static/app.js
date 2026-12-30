@@ -1606,6 +1606,7 @@
     defaultExperimentName: () => defaultExperimentName,
     displayScope: () => displayScope,
     experimentPayload: () => experimentPayload,
+    harness2MethodConfig: () => harness2MethodConfig,
     harnessReady: () => harnessReady,
     importTemplate: () => importTemplate,
     inspectDatasetSource: () => inspectDatasetSource,
@@ -1620,6 +1621,7 @@
     renderDatasetJob: () => renderDatasetJob,
     renderEditableScope: () => renderEditableScope,
     renderExperimentSelectors: () => renderExperimentSelectors,
+    renderHarness2Config: () => renderHarness2Config,
     renderHealth: () => renderHealth,
     renderImagePicker: () => renderImagePicker,
     renderMethodOptions: () => renderMethodOptions,
@@ -2018,6 +2020,22 @@
         filter: "ahe_manifest_filter",
         gate: "ahe_attribution_gate"
       }
+    },
+    {
+      id: "harness2",
+      label: "HARNESS2",
+      maturity: "Experimental",
+      description: "适合开放任务流上的递归 Harness 演进。通过 Propose-Probe-Compose 改进执行 Harness，并沉淀领域经验库；当前成熟度为 Experimental。",
+      default_config: { recursion_mode: "parallel", k: 1, max_tasks: 4 },
+      operators: {
+        diagnose: "harness2_proposer",
+        composer: "harness2_composer",
+        blind_selector: "harness2_blind_selector",
+        reflector: "harness2_reflector",
+        consolidator: "harness2_consolidator",
+        optimize: "harness2_editor",
+        filter: "resource_guard"
+      }
     }
   ];
   function availableMethods() {
@@ -2044,7 +2062,11 @@
         }
         const availability = base.method_availability?.[method.id];
         const reason = availability?.reason || base.scope_error || "模板未提供此方法";
-        const option = new Option(availability?.available ? method.label : `${method.label} · ${reason}`, method.id);
+        const maturity = method.maturity ? ` · ${method.maturity}` : "";
+        const option = new Option(
+          availability?.available ? `${method.label}${maturity}` : `${method.label}${maturity} · ${reason}`,
+          method.id
+        );
         option.disabled = !availability?.available;
         option.title = option.disabled ? reason : "";
         select.add(option);
@@ -2059,10 +2081,12 @@
     const cannParallel = base?.runner === "cannbench-product" && method?.id === "tree_exploration";
     $("cannParallelFields").hidden = !cannParallel;
     const description = method?.description || base?.description || "";
+    const maturityHint = method?.maturity ? `成熟度：${method.maturity}` : "";
     const gatewayHint = Array.isArray(state.catalog?.method_templates) ? "" : "更新 Lab 服务后可使用方法模板与 YAML 导入。";
     const ahe = base?.method_availability?.ahe;
     const aheHint = base?.scope?.kind !== "frozen" && ahe?.available === false ? `AHE：${ahe.reason}` : "";
-    $("methodDescription").textContent = [description, aheHint, gatewayHint].filter(Boolean).join(" ");
+    $("methodDescription").textContent = [description, maturityHint, aheHint, gatewayHint].filter(Boolean).join(" ");
+    renderHarness2Config(method);
     const attempts = $("maxAttempts");
     if (method && attemptsBeforeMethod === void 0) {
       attemptsBeforeMethod = attempts.value;
@@ -2077,6 +2101,45 @@
     renderEditableScope();
     updateYamlStatus();
     renderOperatorFields();
+  }
+  function renderHarness2Config(method) {
+    const fields = $("harness2ConfigFields");
+    if (!fields) {
+      return;
+    }
+    const active = method?.id === "harness2";
+    fields.hidden = !active;
+    if (!active) {
+      return;
+    }
+    const defaults = method.default_config || { recursion_mode: "parallel", k: 1, max_tasks: 4 };
+    if ($("harness2RecursionMode") && !$("harness2RecursionMode").dataset.touched) {
+      $("harness2RecursionMode").value = defaults.recursion_mode || "parallel";
+    }
+    if ($("harness2K") && !$("harness2K").value) {
+      $("harness2K").value = String(defaults.k ?? 1);
+    }
+    if ($("harness2MaxTasks") && !$("harness2MaxTasks").value) {
+      $("harness2MaxTasks").value = String(defaults.max_tasks ?? 4);
+    }
+  }
+  function harness2MethodConfig() {
+    if ($("methodSelect").value !== "harness2") {
+      return void 0;
+    }
+    const recursion_mode = $("harness2RecursionMode")?.value || "parallel";
+    const k = Number($("harness2K")?.value);
+    const max_tasks = Number($("harness2MaxTasks")?.value);
+    if (!Number.isSafeInteger(k) || k < 1) {
+      throw new Error("k 必须是正整数");
+    }
+    if (!Number.isSafeInteger(max_tasks) || max_tasks < 1) {
+      throw new Error("max_tasks 必须是正整数");
+    }
+    if (!["parallel", "sequential"].includes(recursion_mode)) {
+      throw new Error("recursion_mode 必须是 parallel 或 sequential");
+    }
+    return { recursion_mode, k, max_tasks };
   }
   function scopeIdentity() {
     return JSON.stringify([state.root, $("baseSelect").value, $("methodSelect").value, $("optimizationObject").value]);
@@ -2298,6 +2361,7 @@
       base: $("baseSelect").value,
       harness_revision: state.harnesses?.revision,
       method: $("methodSelect").value,
+      method_config: harness2MethodConfig(),
       optimization_object: $("optimizationObject").value,
       name,
       operators,
@@ -2417,7 +2481,10 @@
       $("optimizationObject").value,
       $("baseSelect").value,
       $("methodSelect").value,
-      selectedScope().map((input) => input.value)
+      selectedScope().map((input) => input.value),
+      $("harness2RecursionMode")?.value,
+      $("harness2K")?.value,
+      $("harness2MaxTasks")?.value
     ]);
   }
   function applyAssistantPlan({ form, summary, preview }) {
@@ -2734,7 +2801,7 @@
       const payload = experimentPayload();
       const connection_revision = state.modelConfig?.revision || "";
       const base = currentBase();
-      const runPreset = !connection_revision && usesPresetDefaults(base) && !activeYaml() && !payload.method && !payload.counts_mode && payload.max_attempts === void 0 && payload.num_epochs === void 0 && payload.token_limit === void 0 && payload.max_operator_calls === void 0 && payload.max_active_workers === void 0 && !Object.keys(payload.operators).length && (base.operators?.optimize !== "agentic_mutator" || !["codex", "workswarm"].includes(payload.agent_backend));
+      const runPreset = !connection_revision && usesPresetDefaults(base) && !activeYaml() && !payload.method && !payload.counts_mode && payload.max_attempts === void 0 && payload.num_epochs === void 0 && payload.method_config === void 0 && payload.token_limit === void 0 && payload.max_operator_calls === void 0 && payload.max_active_workers === void 0 && !Object.keys(payload.operators).length && (base.operators?.optimize !== "agentic_mutator" || !["codex", "workswarm"].includes(payload.agent_backend));
       const experiment = runPreset ? { path: payload.base } : await hooks.post("/api/experiment", payload);
       if (cancelled()) {
         return;
@@ -4269,6 +4336,7 @@ ${command.display}`).join("\n\n");
     const selectedHtml = selected ? `<code>${escapeHtml(selected.slice(0, 12))}</code> <button id="copySelectedVersion" class="btn ghost small" type="button">复制完整哈希</button>` : "—";
     const concurrencyText = concurrency ? `算子 ${escapeHtml(concurrency.max_operator_calls ?? "—")}，Worker ${escapeHtml(concurrency.max_active_workers ?? "—")}` : "—";
     const fields = [
+      ["方法", escapeHtml(detail.method || detail.config?.method || "—")],
       ["选中版本", selectedHtml],
       ["运行 ID", escapeHtml(detail.run_id || "—")],
       ["容器镜像", escapeHtml(detail.container?.image || detail.job?.image || detail.config?.image || "—")],
