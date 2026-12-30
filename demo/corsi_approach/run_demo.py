@@ -8,7 +8,7 @@ from pathlib import Path
 
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEMO_DIR = Path(__file__).resolve().parent

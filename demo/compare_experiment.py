@@ -26,7 +26,7 @@ from typing import Any
 from corsi.contracts.models import FileChange, ScopeSpec
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from demo.common.agent import ReconciliationAgent

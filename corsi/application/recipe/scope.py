@@ -200,7 +200,7 @@ def _method_scope(
         entry["component"] and guard.resolve(entry["path"]) == "editable" and ahe_path_allowed(template, entry["path"])
         for entry in rules
     ):
-        raise ValueError("模板没有向 AHE 开放可编辑文件规则，配置和代码资源需要可信模型网关")
+        raise ValueError(f"模板没有向 {method} 开放可编辑文件规则，配置和代码资源需要可信模型网关")
     if not expand:
         return dict(available=True, kind="files", rules=rules)
     paths = resolve(selected.resource_inventory)(resource_profile)
@@ -209,7 +209,7 @@ def _method_scope(
     )
     entries = _entries(editable, declarations, modules)
     if not entries:
-        raise ValueError("初始资源中没有匹配模板规则的 AHE 可编辑文件")
+        raise ValueError(f"初始资源中没有匹配模板规则的 {method} 可编辑文件")
     available = {entry["path"]: entry for entry in entries}
     chosen = entries
     if picked is not None:
@@ -217,7 +217,7 @@ def _method_scope(
             raise ValueError("请至少选择一个可编辑文件")
         outside = [path for path in picked if path not in available]
         if outside:
-            raise ValueError("文件超出本次 AHE 编辑范围：" + ", ".join(outside))
+            raise ValueError(f"文件超出本次 {method} 编辑范围：" + ", ".join(outside))
         chosen = [available.get(path) for path in dict.fromkeys(picked)]
     selected_scope = _selected_scope(preset, chosen, template_scope, readonly_limit=limit["readonly"])
     compiled = _selected_method(template, selected, declarations, selected_scope, preset, method)
@@ -263,8 +263,10 @@ def query_experiment_scope(template, method_policies, *, base_dir=None, method="
             declarations,
             modules,
         )
-    if editable_paths is not None and (method != "ahe" or not expand):
-        raise ValueError("只有 AHE 支持选择具体编辑文件")
+    if editable_paths is not None:
+        limit = load_scope_limit(METHOD_FLOWS[method]) if method in METHOD_FLOWS else None
+        if not expand or limit is None or limit["editable"] != "any":
+            raise ValueError("只有声明 editable: any 的方法（如 ahe、harness2）在展开编辑范围时支持选择具体编辑文件")
     if method and method not in method_policies:
         raise ValueError("该平台没有所选方法模板")
     methods = {}

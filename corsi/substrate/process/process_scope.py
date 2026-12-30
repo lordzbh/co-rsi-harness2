@@ -236,7 +236,7 @@ def safe_process_identity(pid: int) -> dict | None:
 def safe_killpg(
     pid: int,
     expected_identity: dict | None,
-    sig: int = signal.SIGKILL,
+    sig: int = getattr(signal, "SIGKILL", signal.SIGTERM),
     *,
     reaped: bool = False,
 ) -> bool:

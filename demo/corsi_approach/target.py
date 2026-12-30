@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from corsi.adapters.targets.base import SnapshotTarget
+from corsi.adapters.target.base import SnapshotTarget
 from corsi.substrate.configuration import fields
 from demo.common.agent import ReconciliationAgent
 
