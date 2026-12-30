@@ -196,6 +196,7 @@ def _catalog(core, root, *, shortcut_path=""):
         "prompt_method",
         "harness_method",
         "method",
+        "method_availability",
         "editable_files",
     )
     selected = {}
@@ -238,8 +239,13 @@ def validate_plan(plan, catalog, method_ids, job_id):
     if not isinstance(method, str):
         raise ValueError(method_error)
     if method:
+        availability = (row.get("method_availability") or {}).get(method) or {}
         method_field = "harness_method" if method == "ahe" else "prompt_method"
-        supported = method == row.get("method") or row.get(method_field)
+        supported = (
+            method == row.get("method")
+            or bool(availability.get("available"))
+            or bool(row.get(method_field))
+        )
         if method not in method_ids or artifact or not supported:
             raise ValueError(method_error)
     if row.get("frozen_only") and attempts:

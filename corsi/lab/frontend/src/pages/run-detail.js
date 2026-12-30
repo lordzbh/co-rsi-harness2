@@ -601,6 +601,7 @@ export function renderDetail() {
     ? `算子 ${escapeHtml(concurrency.max_operator_calls ?? "—")}，Worker ${escapeHtml(concurrency.max_active_workers ?? "—")}`
     : "—";
   const fields = [
+    ["方法", escapeHtml(detail.method || detail.config?.method || "—")],
     ["选中版本", selectedHtml],
     ["运行 ID", escapeHtml(detail.run_id || "—")],
     ["容器镜像", escapeHtml(detail.container?.image || detail.job?.image || detail.config?.image || "—")],
